@@ -164,6 +164,8 @@ def make_tables(G, out):
             ('student_pretrained_compact', 'HyperAVNet-P (pretrained, no KD)'),
             ('student_pretrained_compact_kd', 'HyperAVNet-P (pretrained, KD)'),
             ('mixnet_effat_x3d', 'AV-MixNet: EfficientAT + X3D-M'),
+            ('hiav_effat_x3d', 'HiAV-FFIA (events, moments, segments, clip)'),
+            ('hiav_effat_x3d_kd', 'HiAV-FFIA (KD)'),
             ('mixnet_effat_x3d_kd', 'AV-MixNet: EfficientAT + X3D-M (KD)'),
             ('student_hyper_o_kd', 'HyperAVNet-O (KD)')]
     first = len(rows)
@@ -261,6 +263,18 @@ def make_tables(G, out):
              pm(get(G, g)), pm(get(G, g, 'f1')), pm(get(G, g, 'acc_a')), pm(get(G, g, 'acc_v'))] for g, lab in mix]
     tabular(os.path.join(T, 'mixnet_ablation.tex'), 'lrrrrrr',
             ['Variant', 'Params (M)', 'GMACs', 'Acc.', 'F1', 'A-only', 'V-only'], rows, midrules=(4, 8, 11))
+
+    # 10. HiAV-FFIA hierarchy ablation (session-disjoint split) and session context (step 5)
+    hv = [('H_full', 'HiAV-FFIA, steps 1--4'), ('H_no_events', 'w/o event tokens (step 1)'),
+          ('H_no_relevance', 'w/o relevance selection (step 2)'), ('H_no_align', 'w/o AV alignment (step 3)'),
+          ('H_no_consistency', 'w/o cross-scale consistency (step 4)'), ('H_no_levels', 'clip supervision only'),
+          ('H_mixnet_only', 'AV-MixNet encoder only (no hierarchy)')]
+    ks = sorted({int(re.findall(r'K(\d+)', g)[0]) for g in G if g.startswith('S_ctx_K')}) or [0, 4, 8, 16]
+    rows = [[lab, num(G[g]['params'] if g in G else None), pm(get(G, g)), pm(get(G, g, 'f1'))] for g, lab in hv]
+    rows += [[('Session context, ' + (f'K={k}' if k else 'K=0 (no context, same head)')), '--',
+              pm(get(G, f'S_ctx_K{k}')), pm(get(G, f'S_ctx_K{k}', 'f1'))] for k in ks]
+    tabular(os.path.join(T, 'hiav_ablation.tex'), 'lrrr', ['Variant (session-disjoint split)', 'Params (M)', 'Acc.', 'F1'],
+            rows, midrules=(1, 6, len(hv)))
 
 
 # ----------------------------------------------------------------------------- deployment

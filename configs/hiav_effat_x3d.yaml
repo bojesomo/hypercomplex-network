@@ -1,0 +1,14 @@
+# HiAV-FFIA: hierarchical audio-visual FFIA (event -> moment -> segment -> clip) on the AV-MixNet
+# encoder (EfficientAT mn10 + X3D-M with cross-modal mixers). Session context (step 5) is a second
+# stage: scripts/extract_clip_embeddings.py, then scripts/train_session_context.py.
+_base_: mixnet_effat_x3d.yaml
+name: hiav_effat_x3d
+train:
+  hier: {align: 0.1, consistency: 0.5, level_ce: 0.3, tau: 0.1}
+model:
+  arch: hiav
+  event_stage: 1      # events from stage 1 maps (audio 16 freq x 25 steps; video 16 x 28 x 28)
+  k_video: 8          # motion hotspots per frame
+  k_audio: 4          # onset frequency bins per audio step
+  moments: 8          # 0.25 s moments per 2 s clip
+  segment_len: 2      # 2 moments per segment -> 4 segments of 0.5 s

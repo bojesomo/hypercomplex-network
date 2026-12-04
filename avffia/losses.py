@@ -78,3 +78,61 @@ class DistillLoss(nn.Module):
         if self.gamma > 0 and s['feat'].shape[0] > 1:
             losses['rel'] = self.gamma * F.smooth_l1_loss(self._relation(s['feat']), self._relation(t['feat']).detach())
         return losses
+
+
+# ----------------------------------------------------------------------------- HiAV-FFIA
+def info_nce(a: torch.Tensor, v: torch.Tensor, tau: float = 0.1) -> torch.Tensor:
+    """Symmetric InfoNCE between paired rows of a and v, both of shape (N, D)."""
+    a, v = F.normalize(a, dim=-1), F.normalize(v, dim=-1)
+    logits = a @ v.t() / tau
+    target = torch.arange(a.shape[0], device=a.device)
+    return 0.5 * (F.cross_entropy(logits, target) + F.cross_entropy(logits.t(), target))
+
+
+class HierLoss(nn.Module):
+    """Losses for the HiAV-FFIA hierarchy (avffia/hiav.py), added to AVLoss.
+
+    * Step 3, audio-video alignment: InfoNCE between the audio and video tokens of the same clip
+      and time, at the moment level (negatives are other moments and other clips), the segment
+      level and the clip level. Samples with a dropped modality are excluded.
+    * Step 4, cross-scale consistency (top-down): the mean segment prediction matches the clip
+      prediction, and the mean moment prediction matches each segment's (teacher side detached),
+      KL(p_clip || mean p_seg) + KL(p_seg || mean p_moment).
+    * Weak supervision: only clip labels exist, so the level heads are trained multiple-instance
+      style. The clip label supervises the clip head and the mean of the segment and moment logits.
+    """
+
+    def __init__(self, align: float = 0.1, consistency: float = 0.5, level_ce: float = 0.3, tau: float = 0.1,
+                 label_smoothing: float = 0.1):
+        super().__init__()
+        self.align, self.consistency, self.level_ce, self.tau = align, consistency, level_ce, tau
+        self.ce = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+
+    def forward(self, out, target):
+        h = out['hier']
+        losses = {}
+        mom, seg, clip = h['moment_logits'], h['segment_logits'], h['clip_logits']  # (B,M,K) (B,G,K) (B,K)
+        if self.level_ce > 0:
+            losses['level_ce'] = self.level_ce * (self.ce(clip, target) + self.ce(seg.mean(1), target)
+                                                  + self.ce(mom.mean(1), target)) / 3
+        if self.consistency > 0:
+            B, G, K = seg.shape
+            L = mom.shape[1] // G
+            kl = lambda p_teacher_logits, q_logits: F.kl_div(F.log_softmax(q_logits, -1),
+                                                             F.softmax(p_teacher_logits.detach(), -1),
+                                                             reduction='batchmean')
+            c1 = kl(clip, seg.mean(1))
+            mom_per_seg = mom.view(B, G, L, K).mean(2)                         # (B, G, K)
+            c2 = kl(seg.reshape(B * G, K), mom_per_seg.reshape(B * G, K))
+            losses['consistency'] = self.consistency * (c1 + c2)
+        if self.align > 0:
+            keep = h.get('keep')
+            sel = torch.ones(mom.shape[0], dtype=torch.bool, device=mom.device) if keep is None \
+                else (keep[0] > 0) & (keep[1] > 0)
+            if sel.sum() > 1:
+                am, vm = h['a_moment'][sel], h['v_moment'][sel]
+                al = info_nce(am.flatten(0, 1), vm.flatten(0, 1), self.tau)
+                al = al + info_nce(h['a_segment'][sel].flatten(0, 1), h['v_segment'][sel].flatten(0, 1), self.tau)
+                al = al + info_nce(h['a_clip'][sel], h['v_clip'][sel], self.tau)
+                losses['align'] = self.align * al / 3
+        return losses

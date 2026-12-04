@@ -327,6 +327,10 @@ def main():
         kd = DistillLoss(model.dim, teacher.dim, cfg['model'].get('n_divs', 4), **dc.get('loss', {})).to(device)
 
     crit = AVLoss(tcfg.get('aux_weight', 0.3), tcfg.get('label_smoothing', 0.1))
+    hier_crit = None
+    if cfg['model'].get('arch') == 'hiav':  # HiAV-FFIA: alignment + cross-scale consistency + level heads
+        from avffia.losses import HierLoss
+        hier_crit = HierLoss(**{'label_smoothing': tcfg.get('label_smoothing', 0.1), **tcfg.get('hier', {})})
     params = param_groups(model, tcfg['lr'], tcfg.get('weight_decay', 0.05), tcfg.get('backbone_lr_mult', 0.1))
     if kd is not None:
         params.append({'params': list(kd.parameters()), 'lr': tcfg['lr'], 'base_lr': tcfg['lr'], 'weight_decay': 0.0})
@@ -368,6 +372,8 @@ def main():
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
                 out = forward(model, b)
                 losses = crit(out, b['target'])
+                if hier_crit is not None:
+                    losses.update(hier_crit(out, b['target']))
                 if teacher is not None:
                     with torch.no_grad():
                         tout = teacher(b['waveform'], b['video'])

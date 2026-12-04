@@ -261,3 +261,31 @@ through them. The backbones are then unfrozen at `backbone_lr_mult` (0.1×) with
 Ablations: `SEEDS="0 1 2" bash scripts/run_mixer_ablation.sh` covers the mix and write operators,
 the mixed stages, a flat vs scheduled scale, and the freeze schedule. `make_paper_assets.py`
 writes `tables/mixnet_ablation.tex` and `figures/mixer_scales.pdf`.
+
+## HiAV-FFIA: hierarchical audio-visual FFIA (`arch: hiav`)
+
+Inspired by the cell → patch → region → slide hierarchy of MLLM-HWSI (Alawode et al., CVPR 2026),
+without any language model. The ideas are re-implemented; the MLLM-HWSI repository has no licence
+file, so none of its code is used. The encoder is AV-MixNet (EfficientAT mn10 + X3D-M with mixers).
+
+| Step | Level | Component (`avffia/hiav.py`, `avffia/losses.py`, `avffia/session.py`) |
+|---|---|---|
+| 1 | event → moment | `EventEncoder`: the top-k motion hotspots per frame (video) and the top-k onset frequency bins per step (audio) from stage-1 maps, merged by an Event-Event Attention Fusion block (CLS query + hypercomplex transformer). A learned saliency, trained through softmax weighting of the selected events, adds to the motion/onset prior. |
+| 2 | moment | Audio and video moments are fused as quaternion components [a, v, a⊙v, a−v] (one Hamilton product). A learned relevance r_t weights the pooling and is reported. |
+| 3 | moment / segment / clip | `HierLoss.align`: audio-video InfoNCE at all three levels (samples with a dropped modality are excluded). |
+| 4 | segment / clip | `HierLoss.consistency`: top-down KL (clip → mean segment, segment → mean moment), plus `level_ce` weak multiple-instance supervision of the level heads from the clip label. |
+| 5 | session | `SessionContextHead` on cached clip embeddings: the clip attends, through a zero-initialised gate, to K other clips of the same session (inputs only). There is a matched K = 0 baseline. |
+
+Size: 6.12 M params and 5.0 GMACs at 16×224² (+0.27 M and +0.1 GMACs over AV-MixNet).
+
+**Session-context leakage rules** (enforced in code):
+- sessions are the folders *above* the class folder (`--protocol grouped --group-level 2` for
+  `<date>/<cam>/<class>/`); a session id containing a class folder name raises an error;
+- context comes from the same split and session only, never the clip itself;
+- file order is not reliable, so the context is an unordered set (transductive session
+  conditioning). `--ordered` gives causal context if the manifest gets an `order` column;
+- evaluate on the session-disjoint split; the script warns otherwise.
+
+Run everything: `MANIFEST=data/avffia_grouped.csv SEEDS="0 1 2" bash scripts/run_hiav.sh`. This
+runs the step-wise ablations (H_*), then embedding extraction and the session head for K ∈ {0, 4, 8, 16},
+then regenerates `paper/tables/hiav_ablation.tex`.

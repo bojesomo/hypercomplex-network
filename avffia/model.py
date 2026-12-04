@@ -176,4 +176,7 @@ def build_model(cfg: dict) -> nn.Module:
     if arch == 'mixnet':
         from .mixnet import AVMixNet
         return AVMixNet(**cfg)
+    if arch == 'hiav':
+        from .hiav import HiAVNet
+        return HiAVNet(**cfg)
     return HyperAVNet(**cfg)

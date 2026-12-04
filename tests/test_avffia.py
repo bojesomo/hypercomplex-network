@@ -262,3 +262,62 @@ def test_cosine_lr_unfreeze_schedule():
     assert opt.param_groups[0]['lr'] == 0.0 and opt.param_groups[1]['lr'] > 0.9
     cosine_lr(opt, 11, 100, 0, unfreeze_step=10, unfreeze_warmup=4)
     assert 0.4 < opt.param_groups[0]['lr'] / opt.param_groups[1]['lr'] < 0.6
+
+
+# ----------------------------------------------------------------------------- HiAV-FFIA
+@pytest.mark.skipif(importlib.util.find_spec('pytorchvideo') is None, reason='pytorchvideo not installed')
+def test_hiav_forward_losses_and_gradients():
+    from avffia.losses import HierLoss
+    from avffia.model import build_model
+    m = build_model({'arch': 'hiav', 'audio': MIX_A, 'video': MIX_V, 'dim': 32, 'mix_stages': [1, 2, 3],
+                     'mixer': {'mix': 'sra', 'write': ['xattn', 'film'], 'time_tokens': 4},
+                     'event_stage': 1, 'k_video': 4, 'k_audio': 2, 'moments': 4, 'segment_len': 2,
+                     'modality_dropout': 0.0})
+    wav, vid, y = WAV(), VID(s=64, t=8), torch.tensor([0, 2])
+    out = m(wav, vid)
+    h = out['hier']
+    assert h['moment_logits'].shape == (2, 4, 4) and h['segment_logits'].shape == (2, 2, 4)
+    assert h['relevance'].shape == (2, 4) and out['logits'].shape == (2, 4)
+    ls = {**AVLoss()(out, y), **HierLoss()(out, y)}
+    assert {'level_ce', 'consistency', 'align'} <= set(ls)
+    sum(ls.values()).backward()
+    assert m.ev_v.score.weight.grad.abs().sum() > 0 and m.ev_a.score.weight.grad.abs().sum() > 0
+    assert not [n for n, p in m.named_parameters() if p.requires_grad and p.grad is None]
+
+
+def test_session_context_leakage_rules():
+    from avffia.session import build_context, build_index, check_sessions
+    with pytest.raises(ValueError):
+        check_sessions(['6.13/cam1/strong'], ['train'])           # class folder inside a session id
+    sess = ['d1'] * 4 + ['d2'] * 3 + ['d3'] * 3
+    split = ['train'] * 7 + ['test'] * 3
+    info = check_sessions(sess, split)
+    assert info['session_disjoint'] and info['sessions'] == 3
+    idx = build_index(sess, split)
+    rng = __import__('random').Random(0)
+    for i in range(len(sess)):
+        for r in (rng, None):
+            c = build_context(i, sess, split, idx, 5, r)
+            assert i not in c and all(sess[j] == sess[i] and split[j] == split[i] for j in c)
+    # ordered (causal) context only looks backwards
+    order = list(range(len(sess)))
+    idx_o = build_index(sess, split, order)
+    assert build_context(2, sess, split, idx_o, 5, None, True, order) == [0, 1]
+
+
+def test_session_head_trains_on_embeddings(tmp_path):
+    import subprocess
+    import sys
+    g = torch.Generator().manual_seed(0)
+    n, d = 120, 24
+    sess = [f'day{i % 6}' for i in range(n)]
+    split = ['train' if i % 6 < 4 else ('val' if i % 6 == 4 else 'test') for i in range(n)]
+    y = torch.randint(0, 4, (n,), generator=g)
+    emb = torch.randn(n, d, generator=g) + torch.nn.functional.one_hot(y, d).float() * 2
+    torch.save({'emb': emb, 'label': y, 'session': sess, 'split': split, 'logits': torch.zeros(n, 4),
+                'video': [''] * n, 'order': None}, tmp_path / 'emb.pt')
+    r = subprocess.run([sys.executable, 'scripts/train_session_context.py', '--emb', str(tmp_path / 'emb.pt'),
+                        '--K', '0', '4', '--seeds', '0', '--epochs', '3', '--out', str(tmp_path / 'runs')],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / 'runs' / 'S_ctx_K4_s0' / 'result.json').exists()
