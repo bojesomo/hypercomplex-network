@@ -4,10 +4,11 @@
 # Usage: SEEDS="0 1 2" bash scripts/run_mixer_ablation.sh [extra overrides...]
 #        TRAIN_ARGS=--synthetic SEEDS=0 bash scripts/run_mixer_ablation.sh train.epochs=1 train.batch_size=2
 set -euo pipefail
+source "$(dirname "$0")/_show.sh"   # prints each command before running it
 CFG=configs/mixnet_effat_x3d.yaml
 EXTRA=("$@")
 run() { local name=$1; shift; for sd in ${SEEDS:-0}; do
-  python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="M_${name}_s${sd}" --set seed="$sd" "$@" "${EXTRA[@]/#/--set=}"; done; }
+  show python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="M_${name}_s${sd}" --set seed="$sd" "$@" "${EXTRA[@]/#/--set=}"; done; }
 
 # reference points
 run late_only       --set "model.mix_stages=[3]"                    # fusion only after the last stage

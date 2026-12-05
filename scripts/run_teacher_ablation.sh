@@ -7,10 +7,11 @@
 # Usage: bash scripts/run_teacher_ablation.sh [extra overrides, e.g. train.epochs=30]
 #        TRAIN_ARGS=--synthetic ONLY="T1_cnn10_s3d" bash scripts/run_teacher_ablation.sh train.epochs=1
 set -euo pipefail
+source "$(dirname "$0")/_show.sh"   # prints each command before running it
 EXTRA=("$@")
 OUT=${OUT:-runs_teacher}
 SETS=("${EXTRA[@]/#/--set=}")
-python scripts/make_teacher_configs.py --out "$OUT/configs" ${ONLY:+--only $ONLY} "${SETS[@]}"
+show python scripts/make_teacher_configs.py --out "$OUT/configs" ${ONLY:+--only $ONLY} "${SETS[@]}"
 for cfg in "$OUT"/configs/*.yaml; do
   name=$(basename "$cfg" .yaml)
   python train.py ${TRAIN_ARGS:-} -c "$cfg" --set output_dir="$OUT" "${SETS[@]}"
@@ -18,5 +19,5 @@ for cfg in "$OUT"/configs/*.yaml; do
       --set output_dir="$OUT" --set distill.teacher_config="$cfg" \
       --set distill.teacher_ckpt="$OUT/teacher_$name/best.pt" "${SETS[@]}"
 done
-python train.py ${TRAIN_ARGS:-} -c configs/student_hyper.yaml --set name=student_no_kd --set output_dir="$OUT" "${SETS[@]}"
-python scripts/summarize.py "$OUT"
+show python train.py ${TRAIN_ARGS:-} -c configs/student_hyper.yaml --set name=student_no_kd --set output_dir="$OUT" "${SETS[@]}"
+show python scripts/summarize.py "$OUT"

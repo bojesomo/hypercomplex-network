@@ -3,12 +3,13 @@
 # summarise with: python scripts/summarize.py runs
 # Usage: bash scripts/run_ablations.sh [base_config] [extra --set overrides...]
 set -euo pipefail
+source "$(dirname "$0")/_show.sh"   # prints each command before running it
 CFG=${1:-configs/student_hyper.yaml}; shift || true
 EXTRA=("$@")
 # TRAIN_ARGS (env) is passed through, e.g. TRAIN_ARGS=--synthetic for a dry run.
 # SEEDS (env, default "0"): one run per seed, named <name>_s<seed>; make_paper_assets.py reports mean +- std.
 run() { local name=$1; shift; for sd in ${SEEDS:-0}; do
-  python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="${name}_s${sd}" --set seed="$sd" "$@" "${EXTRA[@]/#/--set=}"; done; }
+  show python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="${name}_s${sd}" --set seed="$sd" "$@" "${EXTRA[@]/#/--set=}"; done; }
 
 # A. Fusion depth, deep -> early (progressive fusion from stage k onwards)
 run A_fs3        --set "model.fusion_stages=[3]"

@@ -8,13 +8,14 @@
 #   python train.py --build-manifest --video-root ... --audio-root ... --protocol grouped \
 #       --group-level 2 --manifest data/avffia_grouped.csv
 set -euo pipefail
+source "$(dirname "$0")/_show.sh"   # prints each command before running it
 CFG=configs/hiav_effat_x3d.yaml
 MANIFEST=${MANIFEST:-data/avffia_grouped.csv}
 OUT=${OUT:-runs_hiav}
 EXTRA=("$@")
 SETS=(--set data.manifest="$MANIFEST" --set output_dir="$OUT" "${EXTRA[@]/#/--set=}")
 run() { local name=$1; shift; for sd in ${SEEDS:-0}; do
-  python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="H_${name}_s${sd}" --set seed="$sd" "$@" "${SETS[@]}"; done; }
+  show python train.py ${TRAIN_ARGS:-} -c "$CFG" --set name="H_${name}_s${sd}" --set seed="$sd" "$@" "${SETS[@]}"; done; }
 
 run full                                                   # steps 1-4
 run no_events      --set model.use_events=false             # w/o step 1 (no event tokens)
@@ -25,8 +26,8 @@ run no_levels      --set train.hier.level_ce=0 --set train.hier.consistency=0   
 run mixnet_only    --set model.arch=mixnet                  # encoder alone (no hierarchy)
 
 # step 5: session context on the full model's embeddings (seed 0 model)
-python scripts/extract_clip_embeddings.py -c "$CFG" --ckpt "$OUT/H_full_s0/best.pt" \
+show python scripts/extract_clip_embeddings.py -c "$CFG" --ckpt "$OUT/H_full_s0/best.pt" \
     --out "$OUT/H_full_s0/embeddings.pt" --set data.manifest="$MANIFEST"
-python scripts/train_session_context.py --emb "$OUT/H_full_s0/embeddings.pt" --K 0 4 8 16 \
+show python scripts/train_session_context.py --emb "$OUT/H_full_s0/embeddings.pt" --K 0 4 8 16 \
     --seeds ${SEEDS:-0} --out runs_session
-python scripts/make_paper_assets.py
+show python scripts/make_paper_assets.py
