@@ -1,0 +1,50 @@
+# HMKD teacher, reproduced (Du, Tong, Hao et al., Information Processing in Agriculture 2026):
+#   S3D (Kinetics-400, 1024-d) + PANNs CNN6 (AudioSet, 512-d), RAGate -> BRFF (+LBP-Lite) -> RADF.
+#   Paper: 98.62 +- 0.21 %, 15.81M params (ours: 16.1M).
+# Split: the paper's per-class counts are exactly 80/10/10, i.e. a stratified clip-level split:
+#   python train.py --build-manifest --protocol stratified --video-root ... --manifest data/avffia_strat.csv
+# For the leakage-free comparison run the same config on the session-disjoint manifest:
+#   python train.py -c configs/hmkd_teacher.yaml --set data.manifest=data/avffia_grouped.csv
+_base_: base.yaml
+name: hmkd_teacher
+data:
+  manifest: data/avffia_strat.csv
+  sample_rate: 32000        # paper: audio resampled to 32 kHz
+  num_frames: 25            # 25 frames per 2 s clip
+  size: 224
+  crop: 224
+  motion_crop: true         # motion-energy horizontal window, then resize (ASSUMPTION: square window)
+  extra_aug: true           # + small rotation and mild blur (flip / brightness / contrast are on by default)
+train:
+  epochs: 200
+  batch_size: 28
+  lr: 3.0e-4
+  weight_decay: 0.01
+  backbone_lr_mult: 1.0     # paper: one AdamW group
+  warmup_epochs: 8
+  label_smoothing: 0.0
+  aux_weight: 0.0           # CE on the fused output only
+  ema: null
+  clip_grad: 5.0
+model:
+  arch: hmkd
+  num_classes: 4
+  a_dim: 512
+  v_dim: 1024
+  hidden: 512
+  heads: 8
+  layers: 1
+  lowrank: 128
+  seq_len: 8                # ASSUMPTION: common token length for the LBP-Lite Hadamard product
+  dropmix_p: 0.5            # ASSUMPTION: Clip-DropMix probability
+  alpha_act: softmax        # Eq. 15 as written
+  audio:
+    type: panns
+    model_name: cnn6
+    checkpoint: pretrained/Cnn6_mAP=0.343.pth
+    frontend: {sample_rate: 32000, n_fft: 1024, hop: 320, n_mels: 64, fmin: 50.0, fmax: 14000,
+               window: hamming, bilateral: {k: 5, sigma_s: 1.0, sigma_r: 6.0}}
+  video:
+    type: tv_video
+    model_name: s3d
+    grid: 1                 # temporal token sequence (B, T, 1024)

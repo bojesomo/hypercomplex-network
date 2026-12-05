@@ -170,7 +170,8 @@ class HyperAVNet(nn.Module):
 
 
 def build_model(cfg: dict) -> nn.Module:
-    """``arch: hyperavnet`` (default) or ``arch: mixnet`` (pretrained CNNs + cross-modal mixers)."""
+    """``arch: hyperavnet`` (default) ``mixnet`` (pretrained CNNs + cross-modal mixers),
+    ``hiav`` (HiAV-FFIA) or ``hmkd`` (HMKD reproduction)."""
     cfg = dict(cfg)
     arch = cfg.pop('arch', 'hyperavnet')
     if arch == 'mixnet':
@@ -179,4 +180,7 @@ def build_model(cfg: dict) -> nn.Module:
     if arch == 'hiav':
         from .hiav import HiAVNet
         return HiAVNet(**cfg)
+    if arch == 'hmkd':
+        from .hmkd import HMKDNet
+        return HMKDNet(**cfg)
     return HyperAVNet(**cfg)

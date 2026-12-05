@@ -251,7 +251,7 @@ def main():
     ap.add_argument('--video-root')
     ap.add_argument('--audio-root')
     ap.add_argument('--manifest', default='data/avffia.csv')
-    ap.add_argument('--protocol', default='uffia', choices=['uffia', 'kfold', 'grouped'])
+    ap.add_argument('--protocol', default='uffia', choices=['uffia', 'kfold', 'grouped', 'stratified'])
     ap.add_argument('--folds', type=int, default=5)
     ap.add_argument('--group-level', type=int, default=1, help='dirs above the class folder that define a session')
     ap.add_argument('--test-per-class', type=int, default=700)
@@ -288,7 +288,8 @@ def main():
     else:
         ds = {s: AVFFIADataset(dcfg.get('manifest', args.manifest), s, dcfg['sample_rate'], dcfg['seconds'],
                                dcfg['num_frames'], dcfg['size'], dcfg['crop'], cache_dir=dcfg.get('cache_dir'),
-                               cv_fold=dcfg.get('cv_fold'))
+                               cv_fold=dcfg.get('cv_fold'),
+                               motion_crop=dcfg.get('motion_crop', False), extra_aug=dcfg.get('extra_aug', False))
               for s in ('train', 'val', 'test')}
     nw = 0 if args.synthetic else dcfg.get('num_workers', 8)
     loaders = {s: make_loader(d, tcfg['batch_size'], s == 'train', nw) for s, d in ds.items()}
@@ -318,13 +319,17 @@ def main():
     teacher, kd = None, None
     if cfg.get('distill'):
         dc = cfg['distill']
-        tc = load_config(dc['teacher_config'])
+        tc = load_config(dc['teacher_config'], dc.get('teacher_set', []))  # teacher_set: overrides, as --set
         teacher = build_model(tc['model']).to(device).eval()
         if dc.get('teacher_ckpt'):
             teacher.load_state_dict(torch.load(dc['teacher_ckpt'], map_location=device))
         for p in teacher.parameters():
             p.requires_grad_(False)
-        kd = DistillLoss(model.dim, teacher.dim, cfg['model'].get('n_divs', 4), **dc.get('loss', {})).to(device)
+        if dc.get('style') == 'hmkd':  # HMKD reproduction: DKD + F_res L1 + cross-modal relation, uncertainty-weighted
+            from avffia.losses import HMKDLoss
+            kd = HMKDLoss(**dc.get('loss', {})).to(device)
+        else:
+            kd = DistillLoss(model.dim, teacher.dim, cfg['model'].get('n_divs', 4), **dc.get('loss', {})).to(device)
 
     crit = AVLoss(tcfg.get('aux_weight', 0.3), tcfg.get('label_smoothing', 0.1))
     hier_crit = None
@@ -369,6 +374,9 @@ def main():
                     p.requires_grad_(True)
                 bar.write(f'step {step}: backbones unfrozen')
             cosine_lr(opt, step, total, warmup, unfreeze_step=unfreeze_step, unfreeze_warmup=unfreeze_warmup)
+            for m in (model, kd, ema.model if ema else None):  # training-progress schedules (HMKD RAGate blend, KD annealing)
+                if hasattr(m, 'set_progress'):
+                    m.set_progress(step / max(1, total))
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
                 out = forward(model, b)
                 losses = crit(out, b['target'])
@@ -377,8 +385,11 @@ def main():
                 if teacher is not None:
                     with torch.no_grad():
                         tout = teacher(b['waveform'], b['video'])
-                    losses.update(kd({k: v.float() for k, v in out.items() if torch.is_tensor(v)},
-                                     {k: v.float() for k, v in tout.items() if torch.is_tensor(v)}))
+                    if 'hmkd' in out:
+                        losses.update(kd(out, tout, b['target']))
+                    else:
+                        losses.update(kd({k: v.float() for k, v in out.items() if torch.is_tensor(v)},
+                                         {k: v.float() for k, v in tout.items() if torch.is_tensor(v)}))
                 loss = sum(losses.values())
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()

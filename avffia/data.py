@@ -25,7 +25,7 @@ import glob
 import hashlib
 import os
 import random
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -88,6 +88,8 @@ def build_manifest(video_root: str, out_csv: str, audio_root: Optional[str] = No
       above the class folder, e.g. a recording date) are assigned to test, val or train, so
       adjacent 2 s clips cut from the same minute of recording cannot leak across the split.
       All published AV-FFIA results use random clip-level splits.
+    * ``stratified``: random clip-level 80/10/10 within each class. HMKD (Du et al., 2026) reports
+      exactly these per-class proportions despite calling its split session-level.
     """
     rows = []
     rng = np.random.RandomState(seed)
@@ -119,6 +121,10 @@ def build_manifest(video_root: str, out_csv: str, audio_root: Optional[str] = No
                 split = 'test' if i < test_per_class else 'val' if i < test_per_class + val_per_class else 'train'
             elif protocol == 'kfold':
                 split = f'fold{i % folds}'
+            elif protocol == 'stratified':  # HMKD-style 8:1:1 per class, clip-level
+                # train = round(0.8 n), test = ceil(0.1 n), val = rest: reproduces HMKD Table 4 counts exactly
+                n_tr, n_te = int(round(0.8 * len(vids))), int(np.ceil(0.1 * len(vids)))
+                split = 'train' if i < n_tr else 'test' if i < n_tr + n_te else 'val'
             elif protocol == 'grouped':
                 split = assign[_session(v, video_root, group_level)]
             else:
@@ -185,8 +191,25 @@ def load_audio(path: str, video_path: str, sample_rate: int, seconds: float) -> 
     return wav[:n]
 
 
-def load_video(path: str, num_frames: int, size: int) -> torch.Tensor:
-    """Return uint8 ``(T, C, H, W)``: ``num_frames`` uniformly sampled frames, short side resized to ``size``."""
+def motion_crop_window(frames: torch.Tensor, width: Optional[int] = None) -> Tuple[int, int]:
+    """HMKD's motion-energy-based adaptive horizontal crop (Du et al. 2026, Eqs. 1-2): accumulate the
+    absolute grey-level frame differences M = sum_t |G_{t+1} - G_t|, sum over rows to get
+    e(x), and return the horizontal window [x0, x0 + width) with the largest energy (default
+    width = frame height, i.e. a square crop). frames: uint8 (T, C, H, W)."""
+    g = frames.float().mean(1)                                                 # (T, H, W) grey
+    e = (g[1:] - g[:-1]).abs().sum(0).sum(0) if g.shape[0] > 1 else torch.zeros(g.shape[-1])
+    W = e.numel()
+    width = min(width or frames.shape[-2], W)
+    if width >= W:
+        return 0, W
+    win = torch.nn.functional.conv1d(e.view(1, 1, -1), torch.ones(1, 1, width)).view(-1)  # sliding sums
+    x0 = int(win.argmax())
+    return x0, x0 + width
+
+
+def load_video(path: str, num_frames: int, size: int, motion_crop: bool = False) -> torch.Tensor:
+    """Return uint8 ``(T, C, H, W)``: ``num_frames`` uniformly sampled frames, short side resized to ``size``.
+    With ``motion_crop`` the frames are first cropped to the square window of highest motion energy."""
     frames = None
     try:
         import decord  # fastest, if available
@@ -199,6 +222,9 @@ def load_video(path: str, num_frames: int, size: int) -> torch.Tensor:
             v = np.stack([f.to_ndarray(format='rgb24') for f in c.decode(video=0)])
         idx = np.linspace(0, len(v) - 1, num_frames).round().astype(int)
         frames = torch.from_numpy(v[idx]).permute(0, 3, 1, 2)
+    if motion_crop:
+        x0, x1 = motion_crop_window(frames)
+        frames = frames[..., x0:x1]
     T, C, H, W = frames.shape
     s = size / min(H, W)
     frames = F.interpolate(frames.float(), size=(round(H * s), round(W * s)), mode='bilinear',
@@ -218,13 +244,17 @@ class AVFFIADataset(Dataset):
 
     def __init__(self, manifest: str, split: str, sample_rate: int = 64000, seconds: float = 2.0,
                  num_frames: int = 16, size: int = 128, crop: int = 112, train: Optional[bool] = None,
-                 cache_dir: Optional[str] = None, audio_gain_db: float = 6.0, cv_fold: Optional[int] = None):
+                 cache_dir: Optional[str] = None, audio_gain_db: float = 6.0, cv_fold: Optional[int] = None,
+                 motion_crop: bool = False, extra_aug: bool = False):
         self.items = read_manifest(manifest, split, cv_fold)
         self.split, self.sr, self.seconds = split, sample_rate, seconds
         self.num_frames, self.size, self.crop = num_frames, size, crop
         self.train = (split == 'train') if train is None else train
-        self.cache_dir = os.path.join(cache_dir, f'sr{sample_rate}_t{num_frames}_s{size}') if cache_dir else None
+        tag = f'sr{sample_rate}_t{num_frames}_s{size}' + ('_mc' if motion_crop else '')
+        self.cache_dir = os.path.join(cache_dir, tag) if cache_dir else None
         self.audio_gain_db = audio_gain_db
+        self.motion_crop = motion_crop
+        self.extra_aug = extra_aug  # HMKD-style mild blur and small rotations (training only)
 
     def __len__(self):
         return len(self.items)
@@ -236,7 +266,7 @@ class AVFFIADataset(Dataset):
             if os.path.exists(p):
                 return torch.load(p)
         sample = {'waveform': load_audio(it['audio'], it['video'], self.sr, self.seconds),
-                  'frames': load_video(it['video'], self.num_frames, self.size)}
+                  'frames': load_video(it['video'], self.num_frames, self.size, self.motion_crop)}
         if self.cache_dir:
             os.makedirs(self.cache_dir, exist_ok=True)
             torch.save(sample, p)
@@ -254,6 +284,12 @@ class AVFFIADataset(Dataset):
             if random.random() < 0.5:
                 frames = frames.flip(-1)
             frames = ((frames - 0.5) * random.uniform(0.8, 1.2) + 0.5 + random.uniform(-0.1, 0.1)).clamp(0, 1)
+            if self.extra_aug:
+                import torchvision.transforms.v2.functional as TF
+                if random.random() < 0.3:
+                    frames = TF.rotate(frames, random.uniform(-5, 5))
+                if random.random() < 0.2:
+                    frames = TF.gaussian_blur(frames, [3, 3], [random.uniform(0.1, 1.0)] * 2)
             # audio: random gain and random circular time shift
             wav = wav * 10 ** (random.uniform(-self.audio_gain_db, self.audio_gain_db) / 20)
             wav = torch.roll(wav, random.randint(0, wav.numel() - 1))

@@ -1,0 +1,55 @@
+# AV-Lite: lightweight per-slice image encoder + EfficientAT, joined by a hypercomplex connector.
+#   video  Conv3d stem (time stride 2, initialised as a temporal average) -> MobileNetV4-Conv-S per
+#          slice (ImageNet) -> a small temporal block after every stage (depth-wise 3x1x1 conv +
+#          hypercomplex 1x1x1, zero-initialised, residual) that joins the slices.
+#   audio  EfficientAT mn10 (AudioSet), stage-wise.
+#   connector (stages 2 and 3, the last one = "end of the encoders"):
+#          read -> SRA transformer over joint audio+video tokens -> write
+#          (cross-attention + hcFiLM: FiLM whose gamma/beta come from the hypercomplex components
+#          [own, other, own*other, own-other] through a PHM layer, zero-initialised).
+#          layer_kind: phm  learns the algebra (initialised at the quaternion rule);
+#                    hyper  fixed quaternion algebra; real  dense ablation.
+# Swap the image encoder with --set model.video.model_name=<timm name>; see docs/AVFFIA_DESIGN.md
+# for the measured params/GMACs of efficientvit_b0/b1, edgenext_xx_small, ghostnetv3_100, starnet_s1,
+# fastvit_t8, convnextv2_atto, repvit_m0_9, mobileone_s0.
+_base_: base.yaml
+name: lite_slice_effat
+data: {size: 256, crop: 224, num_frames: 16}
+train:
+  epochs: 40
+  batch_size: 32
+  lr: 1.0e-3
+  backbone_lr_mult: 0.1
+  freeze_fraction: 0.25
+  unfreeze_warmup_epochs: 1
+model:
+  arch: mixnet
+  num_classes: 4
+  dim: 128
+  n_divs: 4
+  mix_stages: [2, 3]
+  scale_start: 0.05
+  scale_end: 0.2
+  head_time: 8
+  modality_dropout: 0.1
+  mixer:
+    mix: sra
+    layer_kind: phm
+    write: [xattn, hcfilm]
+    time_tokens: 8
+    audio_freq_tokens: 2
+    video_grid: 2
+  audio:
+    type: efficientat
+    model_name: mn10_as
+    checkpoint: pretrained/mn10_as_mAP_471.pt
+    in_sample_rate: 64000
+    bn_eval: true
+  video:
+    type: slice_video
+    model_name: mobilenetv4_conv_small
+    pretrained: true
+    t_stride: 2
+    temporal_block: true
+    grid: 2
+    bn_eval: true

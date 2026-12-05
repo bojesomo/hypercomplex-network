@@ -186,9 +186,76 @@ class HyperVideoNet(_StagewiseNet):
 # ======================================================================================
 # Pretrained audio backbones
 # ======================================================================================
-class TimmAudioBackbone(Backbone):
-    """Any timm CNN (``features_only``) on a 1-channel log-mel image, e.g. ``efficientnet_b0``,
-    ``mobilenetv3_large_100``, ``convnext_tiny``, ``mobilenetv4_conv_medium``."""
+def timm_stage_segments(model: nn.Module, indices: Sequence[int]):
+    """Split a timm model into consecutive module segments ending at its feature stages.
+
+    ``indices`` index ``model.feature_info`` (timm's ``out_indices``). Returns (segments, channels):
+    each segment is a list of module names; running them in order on the input reproduces each
+    stage output. This holds for sequential architectures (MobileNetV3/V4, EfficientViT, RepViT,
+    StarNet, FastViT, EdgeNeXt, GhostNetV3, ConvNeXt-V2, MobileOne, EfficientNet, ...).
+    ``check_timm_segments`` verifies it against ``forward_intermediates``.
+    """
+    fi = model.feature_info
+    targets = [fi[i]['module'] for i in indices]
+    flat = []
+
+    def expand(prefix, mod):
+        for name, child in mod.named_children():
+            full = prefix + name
+            if full in targets:
+                flat.append((full, True))
+            elif any(t.startswith(full + '.') for t in targets):
+                expand(full + '.', child)
+            else:
+                flat.append((full, False))
+
+    expand('', model)
+    segs, cur = [], []
+    for name, is_t in flat:
+        cur.append(name)
+        if is_t:
+            segs.append(cur)
+            cur = []
+            if len(segs) == len(targets):
+                break
+    return segs, [fi[i]['num_chs'] for i in indices]
+
+
+@torch.no_grad()
+def check_timm_segments(model, segs, indices, x):
+    """Raise if running the segments does not reproduce timm's own intermediate features."""
+    if not hasattr(model, 'forward_intermediates'):
+        return
+    was = model.training
+    model.eval()
+    h, outs = x, []
+    for sg in segs:
+        for n in sg:
+            h = model.get_submodule(n)(h)
+        outs.append(h)
+    ref = model.forward_intermediates(x, indices=list(indices), intermediates_only=True)
+    model.train(was)
+    for a, b in zip(outs, ref):
+        if a.shape != b.shape or not torch.allclose(a, b, atol=1e-3, rtol=1e-3):
+            raise ValueError('this timm model is not sequential between stages; stage-wise execution is not supported')
+
+
+class _TimmStagewise:
+    """Mixin: run ``self.net`` segment by segment (self.segs from timm_stage_segments)."""
+
+    def _run_segment(self, i, x):
+        for n in self.segs[i]:
+            x = self.net.get_submodule(n)(x)
+        return x
+
+
+class TimmAudioBackbone(_TimmStagewise, Backbone):
+    """Any sequential timm CNN on a 1-channel log-mel image (ImageNet weights, first conv adapted by
+    timm), run stage by stage. Examples: ``efficientnet_b0``, ``mobilenetv3_large_100``,
+    ``mobilenetv4_conv_small``, ``efficientvit_b1``, ``repvit_m0_9``. Maps are (B, C, T, F)."""
+
+    stagewise = True
+    map_layout = 'tf'
 
     def __init__(self, model_name='efficientnet_b0', pretrained=True, out_indices=(1, 2, 3, 4),
                  frontend: Optional[dict] = None, **kw):
@@ -197,13 +264,106 @@ class TimmAudioBackbone(Backbone):
         fe = {'n_mels': 128, **(frontend or {})}
         fe.setdefault('normalize', 'instance' if self.freeze else 'bn')
         self.frontend = LogMel(**fe)
-        self.net = timm.create_model(model_name, pretrained=pretrained, features_only=True, in_chans=1,
-                                     out_indices=tuple(out_indices))
-        self.stage_dims = list(self.net.feature_info.channels())
+        self.net = timm.create_model(model_name, pretrained=pretrained, in_chans=1, num_classes=0)
+        self.segs, self.stage_dims = timm_stage_segments(self.net, out_indices)
+        check_timm_segments(self.net, self.segs, out_indices, torch.randn(1, 1, 128, 128))
         self._apply_freeze(self.net)
 
+    def prepare(self, wav):
+        return self.frontend(wav)                                              # (B, 1, T, F)
+
+    def run_stage(self, i, h):
+        return self._run_segment(i, h)
+
+    def tokens(self, i, h):
+        return (h.mean(-1) + h.amax(-1)).transpose(1, 2)
+
     def forward_stages(self, wav):
-        return [(f.mean(-1) + f.amax(-1)).transpose(1, 2) for f in self.net(self.frontend(wav))]
+        h, out = self.prepare(wav), []
+        for i in range(len(self.segs)):
+            h = self.run_stage(i, h)
+            out.append(self.tokens(i, h))
+        return out
+
+
+class SliceVideoBackbone(_TimmStagewise, Backbone):
+    """Lightweight video encoder: a 3-D conv stem reduces time, each resulting slice goes through a
+    pretrained lightweight 2-D image encoder (timm, run stage by stage), and after every stage a
+    small temporal block connects the slices.
+
+    * stem: Conv3d(3, 3, (k_t, 1, 1), stride (t_stride, 1, 1)), initialised as a temporal
+      average, so the pretrained image encoder initially sees averaged neighbouring frames;
+    * temporal block per stage: depth-wise temporal conv (3, 1, 1) -> GELU -> hypercomplex
+      1x1x1 conv, residual, zero-initialised (starts as the plain image encoder);
+    * maps are (B, C, T', H, W), so the cross-modal mixers / connectors plug in at every stage.
+
+    Good encoders: ``efficientvit_b0`` (0.68 M, 0.09 GMACs/frame at 224), ``mobilenetv4_conv_small``
+    (1.3 M, 0.18), ``edgenext_xx_small``, ``starnet_s1``, ``efficientvit_b1``, ``fastvit_t8``, ``repvit_m0_9``.
+    """
+
+    stagewise = True
+    map_layout = 'thw'
+
+    def __init__(self, model_name='mobilenetv4_conv_small', pretrained=True, out_indices=None, t_stride=2,
+                 t_kernel=3, temporal_block=True, n_divs=4, grid=2, size=None, **kw):
+        super().__init__(**kw)
+        import timm
+        self.net = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
+        n_fi = len(self.net.feature_info)
+        out_indices = tuple(out_indices) if out_indices is not None else tuple(range(n_fi - 4, n_fi))
+        self.segs, self.stage_dims = timm_stage_segments(self.net, out_indices)
+        check_timm_segments(self.net, self.segs, out_indices, torch.randn(1, 3, 128, 128))
+        cfg = getattr(self.net, 'pretrained_cfg', {}) or {}
+        self.norm = VideoNormalize(cfg.get('mean', IMAGENET_MEAN), cfg.get('std', IMAGENET_STD),
+                                   size=tuple(size) if size else None)
+        self.stem = nn.Conv3d(3, 3, (t_kernel, 1, 1), (t_stride, 1, 1), (t_kernel // 2, 0, 0), bias=False)
+        with torch.no_grad():
+            self.stem.weight.zero_()
+            for c in range(3):
+                self.stem.weight[c, c, :, 0, 0] = 1.0 / t_kernel
+        self.temporal = nn.ModuleList([
+            nn.Sequential(nn.Conv3d(c, c, (3, 1, 1), padding=(1, 0, 0), groups=c, bias=False), nn.GELU(),
+                          hconv(c, c, 1, 3, n_divs)) if temporal_block else nn.Identity()
+            for c in self.stage_dims])
+        if temporal_block:
+            for t in self.temporal:
+                nn.init.zeros_(t[-1].weight)
+                nn.init.zeros_(t[-1].bias)
+        self.grid = grid
+        self._apply_freeze(self.net)
+
+    def prepare(self, video):
+        return self.stem(self.norm(video))                                     # (B, 3, T', H, W)
+
+    def run_stage(self, i, h):
+        B, C, T, H, W = h.shape
+        x = self._run_segment(i, h.transpose(1, 2).reshape(B * T, C, H, W))
+        x = x.view(B, T, *x.shape[1:]).transpose(1, 2)                         # (B, C', T, H', W')
+        if not isinstance(self.temporal[i], nn.Identity):
+            x = x + self.temporal[i](x)
+        return x
+
+    def tokens(self, i, h):
+        return _grid_pool_tokens(h, self.grid)
+
+    def forward_stages(self, video):
+        h, out = self.prepare(video), []
+        for i in range(len(self.segs)):
+            h = self.run_stage(i, h)
+            out.append(self.tokens(i, h))
+        return out
+
+
+class _PannsConvBlock5(nn.Module):
+    """PANNs ConvBlock5x5 (CNN6): one 5x5 conv + BN + ReLU, then pooling."""
+
+    def __init__(self, cin, cout):
+        super().__init__()
+        self.conv1 = nn.Conv2d(cin, cout, 5, 1, 2, bias=False)
+        self.bn1 = nn.BatchNorm2d(cout)
+
+    def forward(self, x, pool=(2, 2)):
+        return F.avg_pool2d(F.relu_(self.bn1(self.conv1(x))), pool)
 
 
 class _PannsConvBlock(nn.Module):
@@ -230,7 +390,7 @@ class PannsBackbone(Backbone):
     outputs of the last four conv blocks.
     """
 
-    _WIDTHS = {'cnn10': (64, 128, 256, 512), 'cnn14': (64, 128, 256, 512, 1024, 2048)}
+    _WIDTHS = {'cnn6': (64, 128, 256, 512), 'cnn10': (64, 128, 256, 512), 'cnn14': (64, 128, 256, 512, 1024, 2048)}
 
     def __init__(self, model_name='cnn10', checkpoint: Optional[str] = None, frontend: Optional[dict] = None,
                  dropout=0.2, pretrained: bool = True, **kw):  # pretrained weights come from `checkpoint`
@@ -243,7 +403,8 @@ class PannsBackbone(Backbone):
         widths = self._WIDTHS[model_name]
         cin = 1
         for i, w in enumerate(widths):
-            setattr(self, f'conv_block{i + 1}', _PannsConvBlock(cin, w))
+            blk = _PannsConvBlock5 if model_name == 'cnn6' else _PannsConvBlock
+            setattr(self, f'conv_block{i + 1}', blk(cin, w))
             cin = w
         self.n_blocks, self.dropout = len(widths), dropout
         self.stage_dims = list(widths[-4:])
@@ -304,7 +465,7 @@ class EfficientATBackbone(Backbone):
     map_layout = 'ft'  # maps are (B, C, F, T)
 
     def __init__(self, model_name='mn10_as', checkpoint: Optional[str] = None, pretrained: bool = True,
-                 in_sample_rate=64000, freqm=24, timem=40, **kw):
+                 in_sample_rate=64000, freqm=24, timem=40, bilateral: Optional[dict] = None, **kw):
         super().__init__(**kw)
         import torchaudio
         from .third_party.efficientat.model import get_model
@@ -322,6 +483,7 @@ class EfficientATBackbone(Backbone):
             if missing:
                 print(f'EfficientATBackbone: {len(missing)} missing keys, e.g. {missing[:3]}')
         self.net.classifier = nn.Identity()
+        self.bilateral = bilateral  # HMKD-style log-mel denoising on EfficientAT's normalised log-mel (sigma_r ~ 0.3)
         with torch.no_grad():
             self.net.eval()
             self.stage_dims = [f.shape[1] for f in self._run(torch.zeros(1, 1, 128, 200))]
@@ -342,7 +504,11 @@ class EfficientATBackbone(Backbone):
     # -- stage-wise interface (used by HyperAVNet feedback and AV-MixNet) -------------
     def prepare(self, wav):
         with torch.autocast(device_type=wav.device.type, enabled=False):
-            return self.mel(self.resample(wav.float())).unsqueeze(1)  # (B, 1, 128, T)
+            m = self.mel(self.resample(wav.float()))
+            if self.bilateral:
+                from .frontends import bilateral_filter
+                m = bilateral_filter(m, **self.bilateral)
+            return m.unsqueeze(1)  # (B, 1, 128, T)
 
     def run_stage(self, i, h):
         start = 0 if i == 0 else self._STAGE_ENDS[i - 1] + 1
@@ -633,6 +799,7 @@ BACKBONES = {
     'timm_audio': TimmAudioBackbone,
     'panns': PannsBackbone,
     'efficientat': EfficientATBackbone,
+    'slice_video': SliceVideoBackbone,
     'ast': ASTBackbone,
     'hyper_video': HyperVideoNet,
     'timm_frames': TimmFrameBackbone,

@@ -36,7 +36,7 @@ def main():
     store = {k: [] for k in ('emb', 'logits', 'label', 'session', 'split', 'video', 'order')}
     for split in ('train', 'val', 'test'):
         ds = AVFFIADataset(d['manifest'], split, d['sample_rate'], d['seconds'], d['num_frames'], d['size'], d['crop'],
-                           train=False, cache_dir=d.get('cache_dir'), cv_fold=d.get('cv_fold'))
+                           train=False, cache_dir=d.get('cache_dir'), cv_fold=d.get('cv_fold'), motion_crop=d.get('motion_crop', False))
         for b in make_loader(ds, a.batch, False, d.get('num_workers', 8)):
             out = model(b['waveform'].to(dev), b['video'].to(dev))
             store['emb'].append(torch.cat([out['feat'], out['feat_a'], out['feat_v']], -1).float().cpu())

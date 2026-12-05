@@ -37,7 +37,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .fusion import HyperComponentFusion
-from .hyper import HyperAttention, LayerScale, hlinear
+from .hyper import HyperAttention, LayerScale, PHMLinear, hlinear, plinear
 
 
 def sinusoidal_time(T: int, dim: int, device) -> torch.Tensor:
@@ -62,13 +62,13 @@ def _from_canonical(x: torch.Tensor, layout: str) -> torch.Tensor:
 class MixFFN(nn.Module):
     """SegFormer Mix-FFN over a (B, T, P, D) token grid: linear -> depth-wise conv over time -> GELU -> linear."""
 
-    def __init__(self, dim: int, ratio: float = 2.0, n_divs: int = 4):
+    def __init__(self, dim: int, ratio: float = 2.0, n_divs: int = 4, kind: str = 'hyper'):
         super().__init__()
         hidden = int(dim * ratio)
         self.norm = nn.LayerNorm(dim)
-        self.fc1 = hlinear(dim, hidden, n_divs)
+        self.fc1 = plinear(dim, hidden, n_divs, kind=kind)
         self.dw = nn.Conv1d(hidden, hidden, 3, padding=1, groups=hidden)
-        self.fc2 = hlinear(hidden, dim, n_divs)
+        self.fc2 = plinear(hidden, dim, n_divs, kind=kind)
 
     def forward(self, x):  # (B, T, P, D)
         B, T, P, D = x.shape
@@ -81,10 +81,14 @@ class CrossModalMixer(nn.Module):
     def __init__(self, c_a: int, c_v: int, dim: int = 192, n_divs: int = 4, num_heads: int = 4,
                  layout_a: str = 'ft', layout_v: str = 'thw', mix: str = 'sra',
                  write: Sequence[str] = ('xattn', 'film'), time_tokens: int = 16, audio_freq_tokens: int = 2,
-                 video_grid: int = 2, scale_init: float = 0.1, hcf_algebra: int = 4, mlp_ratio: float = 2.0):
+                 video_grid: int = 2, scale_init: float = 0.1, hcf_algebra: int = 4, mlp_ratio: float = 2.0,
+                 layer_kind: str = 'hyper'):
         super().__init__()
         assert mix in ('full', 'sra', 'time', 'hcf'), mix
-        assert set(write) <= {'xattn', 'film', 'guide'} and write, write
+        assert set(write) <= {'xattn', 'film', 'guide', 'hcfilm'} and write, write
+        assert layer_kind in ('hyper', 'phm', 'real'), layer_kind
+        k = layer_kind
+        self.layer_kind = k
         self.mix, self.write = mix, tuple(write)
         self.layout_a, self.layout_v = layout_a, layout_v
         self.time_tokens = time_tokens
@@ -94,8 +98,8 @@ class CrossModalMixer(nn.Module):
         self.dim = dim
 
         # read
-        self.read_a = nn.Sequential(hlinear(c_a, dim, n_divs), nn.LayerNorm(dim))
-        self.read_v = nn.Sequential(hlinear(c_v, dim, n_divs), nn.LayerNorm(dim))
+        self.read_a = nn.Sequential(plinear(c_a, dim, n_divs, kind=k), nn.LayerNorm(dim))
+        self.read_v = nn.Sequential(plinear(c_v, dim, n_divs, kind=k), nn.LayerNorm(dim))
         self.mod_a = nn.Parameter(torch.zeros(dim))
         self.mod_v = nn.Parameter(torch.zeros(dim))
         self.slot_a = nn.Parameter(torch.zeros(self.pa, dim))
@@ -109,23 +113,32 @@ class CrossModalMixer(nn.Module):
             self.hcf = HyperComponentFusion(dim, num_heads, n_divs, algebra=hcf_algebra, mlp_ratio=mlp_ratio)
         else:
             self.norm_mix = nn.LayerNorm(dim)
-            self.attn = HyperAttention(dim, num_heads, n_divs)
+            self.attn = HyperAttention(dim, num_heads, n_divs, kind=k)
             self.ls_attn = LayerScale(dim, 1e-1)
-            self.ffn = MixFFN(dim, mlp_ratio, n_divs)
+            self.ffn = MixFFN(dim, mlp_ratio, n_divs, kind=k)
             self.ls_ffn = LayerScale(dim, 1e-1)
 
         # write
         if 'xattn' in self.write:
             self.norm_q, self.norm_kv = nn.LayerNorm(dim), nn.LayerNorm(dim)
-            self.xattn_a = HyperAttention(dim, num_heads, n_divs)
-            self.xattn_v = HyperAttention(dim, num_heads, n_divs)
-            self.out_a = hlinear(dim, c_a, n_divs)
-            self.out_v = hlinear(dim, c_v, n_divs)
+            self.xattn_a = HyperAttention(dim, num_heads, n_divs, kind=k)
+            self.xattn_v = HyperAttention(dim, num_heads, n_divs, kind=k)
+            self.out_a = plinear(dim, c_a, n_divs, kind=k)
+            self.out_v = plinear(dim, c_v, n_divs, kind=k)
         if 'film' in self.write:
             self.film_a = hlinear(dim, 2 * c_a, n_divs)
             self.film_v = hlinear(dim, 2 * c_v, n_divs)
             for m in (self.film_a, self.film_v):
                 nn.init.zeros_(m.weight)
+                nn.init.zeros_(m.bias)
+        if 'hcfilm' in self.write:
+            # hypercomplex-component FiLM: [own, other, own*other, own-other] as quaternion components,
+            # mixed by one Hamilton / PHM product into (gamma, beta) for this modality (zero-initialised)
+            self.hcf_norm_own, self.hcf_norm_oth = nn.LayerNorm(dim), nn.LayerNorm(dim)
+            self.hcfilm_a = plinear(4 * dim, 2 * c_a, 4 if (2 * c_a) % 4 == 0 else 1, kind=k)
+            self.hcfilm_v = plinear(4 * dim, 2 * c_v, 4 if (2 * c_v) % 4 == 0 else 1, kind=k)
+            for m in (self.hcfilm_a, self.hcfilm_v):
+                nn.init.zeros_(m.S if isinstance(m, PHMLinear) else m.weight)
                 nn.init.zeros_(m.bias)
         if 'guide' in self.write:
             self.guide_a = hlinear(dim, c_a, n_divs)  # video time vector -> audio channel query
@@ -193,6 +206,14 @@ class CrossModalMixer(nn.Module):
         if 'film' in self.write:
             gb = self._resize_time((self.film_a if which == 'a' else self.film_v)(own_t), Tx)
             g_, b_ = gb.chunk(2, -1)                                            # (B, Tx, C)
+            g_ = g_.transpose(1, 2).reshape(B, C, Tx, *bcast)
+            b_ = b_.transpose(1, 2).reshape(B, C, Tx, *bcast)
+            delta = delta + x * g_ + b_
+        if 'hcfilm' in self.write:
+            o, t = self.hcf_norm_own(own_t), self.hcf_norm_oth(other_t)
+            comp = torch.cat([o, t, o * t, o - t], -1)                          # quaternion components
+            gb = self._resize_time((self.hcfilm_a if which == 'a' else self.hcfilm_v)(comp), Tx)
+            g_, b_ = gb.chunk(2, -1)
             g_ = g_.transpose(1, 2).reshape(B, C, Tx, *bcast)
             b_ = b_.transpose(1, 2).reshape(B, C, Tx, *bcast)
             delta = delta + x * g_ + b_

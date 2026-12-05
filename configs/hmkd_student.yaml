@@ -1,0 +1,54 @@
+# HMKD student, reproduced: MoViNet-A0 (-> 1024) + EfficientAT (-> 512), same RAGate/BRFF/RADF fusion,
+# distilled from configs/hmkd_teacher.yaml with DKD (T=4, alpha=1, beta=8) + F_res L1 + cross-modal
+# relation, all weighted by teacher confidence. Paper: 97.47 +- 0.61 %, 6.33M params, 12.51 GFLOPs.
+# ASSUMPTION: EfficientAT width. mn10_as gives 7.9M params, mn04_as 5.2M; the paper does not say.
+_base_: base.yaml
+name: hmkd_student
+data:
+  manifest: data/avffia_strat.csv
+  sample_rate: 32000        # paper: audio resampled to 32 kHz
+  num_frames: 25            # 25 frames per 2 s clip
+  size: 224
+  crop: 224
+  motion_crop: true         # motion-energy horizontal window, then resize (ASSUMPTION: square window)
+  extra_aug: true           # + small rotation and mild blur (flip / brightness / contrast are on by default)
+train:
+  epochs: 200
+  batch_size: 28
+  lr: 3.0e-4
+  weight_decay: 0.01
+  backbone_lr_mult: 1.0     # paper: one AdamW group
+  warmup_epochs: 8
+  label_smoothing: 0.0
+  aux_weight: 0.0           # CE on the fused output only
+  ema: null
+  clip_grad: 5.0
+model:
+  arch: hmkd
+  num_classes: 4
+  a_dim: 512
+  v_dim: 1024
+  hidden: 512
+  heads: 8
+  layers: 1
+  lowrank: 128
+  seq_len: 8                # ASSUMPTION: common token length for the LBP-Lite Hadamard product
+  dropmix_p: 0.5            # ASSUMPTION: Clip-DropMix probability
+  alpha_act: softmax        # Eq. 15 as written
+  audio:
+    type: efficientat
+    model_name: mn10_as
+    checkpoint: pretrained/mn10_as_mAP_471.pt
+    in_sample_rate: 32000
+    bilateral: {k: 5, sigma_s: 1.0, sigma_r: 0.3}   # on EfficientAT's normalised log-mel
+  video:
+    type: movinet
+    model_name: A0
+    checkpoint: pretrained/modelA0_statedict_v3
+    size: [224, 224]
+    grid: 1
+distill:
+  teacher_config: configs/hmkd_teacher.yaml
+  teacher_ckpt: runs/hmkd_teacher/best.pt
+  style: hmkd
+  loss: {T: 4.0, dkd_alpha: 1.0, dkd_beta: 8.0, gamma: 1.0, w_logits: 0.5, w_feat: 1.0, w_rel: 1.0}

@@ -14,6 +14,7 @@ get() {  # get <url> <output file>; failures are collected, not fatal
   else rm -f "$DIR/$2.part"; FAILED+=("$2  <-  $1"); echo "FAIL  $2"; fi
 }
 # PANNs (Kong et al., 2020), AudioSet, Zenodo record 3987831
+get 'https://zenodo.org/record/3987831/files/Cnn6_mAP%3D0.343.pth?download=1' 'Cnn6_mAP=0.343.pth'   # HMKD audio teacher
 get 'https://zenodo.org/record/3987831/files/Cnn10_mAP%3D0.380.pth?download=1' 'Cnn10_mAP=0.380.pth'
 get 'https://zenodo.org/record/3987831/files/Cnn14_mAP%3D0.431.pth?download=1' 'Cnn14_mAP=0.431.pth'
 # EfficientAT (Schmid et al., ICASSP 2023), AudioSet, GitHub release v0.0.1

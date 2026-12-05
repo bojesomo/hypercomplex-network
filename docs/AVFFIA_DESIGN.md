@@ -289,3 +289,92 @@ Size: 6.12 M params and 5.0 GMACs at 16×224² (+0.27 M and +0.1 GMACs over AV-M
 Run everything: `MANIFEST=data/avffia_grouped.csv SEEDS="0 1 2" bash scripts/run_hiav.sh`. This
 runs the step-wise ablations (H_*), then embedding extraction and the session head for K ∈ {0, 4, 8, 16},
 then regenerates `paper/tables/hiav_ablation.tex`.
+
+## HMKD reproduction (`arch: hmkd`, `configs/hmkd_{teacher,student}.yaml`)
+
+HMKD (Du, Tong, Hao et al., *Information Processing in Agriculture*, 2026) reports 98.62% (teacher,
+S3D + CNN6, 15.81M) and 97.47% (student, MoViNet-A0 + EfficientAT, 6.33M) on AV-FFIA. It is
+reproduced here so that it can be run under our split protocols. `avffia/hmkd.py` and
+`HMKDLoss` in `avffia/losses.py` contain the following.
+
+| Paper component | Here |
+|---|---|
+| RAGate (Eqs. 7-10) | `RAGate`: waveform energy, inter-frame difference energy, clip(σ(κ·z), 0.05, 0.95), semantic gate MLP, blend α = training progress |
+| BRFF + LBP-Lite (Eqs. 11-14) | `BRFFLayer`: residual projection to 512, two 8-head cross-attentions, LN, low-rank (128) bilinear interaction |
+| RADF + Clip-DropMix (Eqs. 15-16) | shared prediction layer, priors, α = softmax(W[y'a; y'v] + b), Y = α⊙ya + (1−α)⊙yv |
+| DKD + feature + relation, uncertainty weighting | `HMKDLoss`: DKD (T=4, α=1, β=8), L1 on F_res, L1 on token-wise cos(Za, Zv), λ_unc = exp(−γH/logC) / mean |
+| Preprocessing | `data.motion_crop`, `data.extra_aug`, LogMel `window: hamming`, `bilateral`, 32 kHz, 25 frames at 224² |
+| Training | AdamW 3e-4, wd 0.01, batch 28, 200 epochs, 8 warm-up, cosine, AMP, clip 5 |
+
+Our parameter counts: teacher 16.1M; student 7.9M with EfficientAT mn10 or 5.2M with mn04.
+
+**Assumptions, because the paper does not specify these:**
+* κ = 1.
+* Log energies, with running statistics at evaluation.
+* A common token length of 8, needed by the LBP-Lite Hadamard product.
+* Clip-DropMix p = 0.5, per sample: zero one time step, or swap it between the modalities.
+* The motion window is square (w_c = frame height).
+* Bilateral σ values: 6 dB on the dB log-mel, 0.3 on EfficientAT's normalised mel.
+* The piecewise annealing schedule [0, .3, .7] → (0.5,1,1), (1,1,1), (1,.5,.5) × the base weights.
+* The EfficientAT width (mn10 is the default).
+* Backbone-native video normalisation instead of mean = std = 0.5.
+
+**Split red flag.** HMKD calls its split session-level, but its Table 4 counts are exactly what a
+per-class clip-level split with train = round(0.8n), test = ceil(0.1n) and val = the rest gives:
+
+| Class | Clips | Train / val / test |
+|---|---|---|
+| Strong | 7577 | 6062 / 757 / 758 |
+| Medium | 6640 | 5312 / 664 / 664 |
+| Weak | 7979 | 6383 / 798 / 798 |
+| None | 4647 | 3718 / 464 / 465 |
+
+`--protocol stratified` reproduces these counts. Session-disjoint splits rarely land on exact class
+proportions. Neighbouring 2 s clips of one recording are near-duplicates, so a clip-level split
+inflates the accuracy. `scripts/run_hmkd.sh` therefore runs every model on both the stratified
+and the grouped manifests.
+
+## AV-Lite: lightweight encoders + hypercomplex connector (`configs/lite_slice_effat.yaml`)
+
+Efficient AV models pair lightweight unimodal encoders with a strong connector at the end. AV-Lite
+puts the hypercomplex, FiLM and transformer parts in that connector.
+
+* **Video (`type: slice_video`).**
+  1. A Conv3d stem (kernel 3, time stride 2, initialised as a temporal average of the RGB input,
+     so the ImageNet weights see natural images) reduces the frames to slices.
+  2. Each slice goes through a 2-D timm encoder, run stage by stage.
+  3. After every stage a slice-joining block (depth-wise 3×1×1 conv → GELU → hypercomplex 1×1×1,
+     zero-initialised, residual) mixes information across time.
+* **Audio.** EfficientAT (or any timm CNN with `type: timm_audio`), stage-wise.
+* **Connector (mixers at the last stages; the last one sits at the end of the encoders).**
+  1. *Read:* time-preserving tokens.
+  2. *Mix:* an SRA transformer over the joint audio and video tokens.
+  3. *Write:* cross-attention plus **hcFiLM**, a FiLM whose γ and β are produced by a
+     hypercomplex/PHM layer from the four components [own, other, own⊙other, own−other],
+     zero-initialised so the connector starts as an identity.
+
+  `layer_kind` sets the layers: `phm` (learned algebra W = Σ Aᵢ ⊗ Sᵢ, initialised at the
+  quaternion rule), `hyper` (fixed quaternion) or `real` (dense ablation). At dim 64 the mixer
+  has 0.19M parameters for both `hyper` and `phm`, against 0.71M for `real`. PHM folds into a
+  dense layer for deployment (`reparameterize_hypercomplex`).
+
+With MobileNetV4-Conv-S and EfficientAT mn10, the model has 6.6M parameters (connector ≈ 0.9M),
+the same budget as HMKD's student.
+
+Image encoders, checked stage-wise. Params are the encoder alone; GMACs are per 224² slice:
+
+| Encoder | Params | GMACs |
+|---|---|---|
+| efficientvit_b0 | 0.68M | 0.09 |
+| edgenext_xx_small | 1.16M | 0.20 |
+| mobilenetv4_conv_small | 1.26M | 0.18 |
+| ghostnetv3_100 | 1.92M | 0.29 |
+| starnet_s1 | 2.68M | 0.42 |
+| fastvit_t8 | 3.17M | 0.53 |
+| convnextv2_atto | 3.39M | 0.55 |
+| mobileone_s0 | 4.27M | 1.05 |
+| efficientvit_b1 | 4.64M | 0.50 |
+| repvit_m0_9 | 4.72M | 0.82 |
+
+`scripts/run_lite_encoders.sh` sweeps them; `scripts/run_hmkd.sh` runs the connector ablation
+(phm / hyper / real) next to HMKD.

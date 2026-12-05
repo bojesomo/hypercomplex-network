@@ -174,7 +174,7 @@ def test_split_protocols(tmp_path):
                 (vd / f'video_00_{day}{i}.mp4').touch()
                 sf.write(str(ad / f'audio_00_{day}{i}.wav'), np.zeros(10, 'float32'), 64000)
     root = str(tmp_path)
-    for prot in ('uffia', 'kfold', 'grouped'):
+    for prot in ('uffia', 'kfold', 'grouped', 'stratified'):
         out = build_manifest(root, str(tmp_path / f'{prot}.csv'), audio_root=str(tmp_path / 'audio_dataset'),
                              test_per_class=1, val_per_class=1, protocol=prot, group_level=2)
         rows = list(csv.DictReader(open(out)))
@@ -321,3 +321,82 @@ def test_session_head_trains_on_embeddings(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / 'runs' / 'S_ctx_K4_s0' / 'result.json').exists()
+
+
+# ----------------------------------------------------------------------------- connector / lite / HMKD
+def test_phm_linear_starts_at_quaternion_rule_and_folds():
+    from avffia.hyper import PHMLinear
+    torch.manual_seed(0)
+    p = PHMLinear(16, 8, 4, init_noise=0.0)
+    W = p.weight_matrix()
+    assert W.shape == (8, 16)
+    x = torch.randn(3, 16)
+    assert torch.allclose(p(x), x @ W.t() + (p.bias if p.bias is not None else 0), atol=1e-5)
+    m = torch.nn.Sequential(p)
+    y = m(x)
+    reparameterize_hypercomplex(m)
+    assert torch.allclose(m(x), y, atol=1e-5)
+
+
+@pytest.mark.parametrize('kind', ['phm', 'hyper', 'real'])
+def test_connector_layer_kinds_hcfilm(kind):
+    pytest.importorskip('timm')
+    from avffia.mixnet import AVMixNet
+    sv = {'type': 'slice_video', 'model_name': 'mobilenetv4_conv_small', 'pretrained': False, 'bn_eval': True}
+    m = AVMixNet(audio=MIX_A, video=sv, dim=32, mix_stages=[2, 3],
+                 mixer={'mix': 'sra', 'layer_kind': kind, 'write': ['xattn', 'hcfilm'], 'time_tokens': 4})
+    _check(m, WAV(), VID(t=8))
+
+
+def test_bilateral_and_motion_crop():
+    from avffia.frontends import bilateral_filter
+    from avffia.data import motion_crop_window
+    x = torch.randn(2, 1, 20, 16, requires_grad=True)
+    y = bilateral_filter(x)
+    assert y.shape == x.shape
+    y.sum().backward()
+    f = torch.zeros(6, 3, 32, 64)
+    f[1::2, :, :, 40:56] = 1.0                       # motion only on the right
+    lo, hi = motion_crop_window(f)
+    assert hi - lo == 32 and lo <= 40 and hi >= 56
+
+
+def test_slice_video_and_cnn6():
+    pytest.importorskip('timm')
+    from avffia.backbones import build_backbone
+    v = build_backbone({'type': 'slice_video', 'model_name': 'mobilenetv4_conv_small', 'pretrained': False})
+    feats = v(VID(t=8))
+    assert len(feats) == 4 and feats[-1].shape[-1] == v.stage_dims[-1]
+    a = build_backbone({'type': 'panns', 'model_name': 'cnn6'})
+    assert a(WAV())[-1].shape[-1] == 512
+
+
+def test_hmkd_forward_loss_and_progress():
+    from avffia.model import build_model
+    from avffia.losses import HMKDLoss, dkd_per_sample
+    cfg = dict(arch='hmkd', audio=HYPER_A, video=HYPER_V, a_dim=32, v_dim=48, hidden=32, heads=4, lowrank=8, seq_len=4)
+    s, t = build_model(cfg), build_model(cfg).eval()
+    s.set_progress(0.5)
+    y = torch.tensor([0, 2])
+    out = s(WAV(), VID())
+    with torch.no_grad():
+        tout = t(WAV(), VID())
+    assert out['logits'].shape == (2, 4) and out['hmkd']['z_a'].shape == (2, 4, 32)
+    crit = HMKDLoss()
+    crit.set_progress(0.8)
+    losses = crit(out, tout, y)
+    assert set(losses) == {'kd', 'feat', 'rel'}
+    (sum(losses.values()) + AVLoss(0.0, 0.0)(out, y)['ce']).backward()
+    z = torch.randn(3, 4)
+    assert torch.allclose(dkd_per_sample(z, z, torch.tensor([0, 1, 2])), torch.zeros(3), atol=1e-5)
+    s.eval()
+    s(WAV(1), VID(1))                                # batch size 1 at eval (running gate statistics)
+
+
+def test_hmkd_and_lite_configs_build_offline():
+    from train import load_config
+    from avffia.model import build_model
+    for path, sets in [('configs/hmkd_teacher.yaml', ['model.audio.checkpoint=null', 'model.video.pretrained=false']),
+                       ('configs/hmkd_student.yaml', ['model.audio.pretrained=false', 'model.video.pretrained=false']),
+                       ('configs/lite_slice_effat.yaml', ['model.audio.pretrained=false', 'model.video.pretrained=false'])]:
+        build_model(load_config(path, sets)['model'])

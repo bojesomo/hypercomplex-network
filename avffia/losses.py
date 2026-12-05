@@ -1,6 +1,7 @@
 """Training objectives: supervised AV loss and multi-level knowledge distillation."""
 from __future__ import annotations
 
+import math
 from typing import Dict, Optional
 
 import torch
@@ -136,3 +137,69 @@ class HierLoss(nn.Module):
                 al = al + info_nce(h['a_clip'][sel], h['v_clip'][sel], self.tau)
                 losses['align'] = self.align * al / 3
         return losses
+
+
+# ----------------------------------------------------------------------------- HMKD reproduction
+def dkd_per_sample(s, t, target, T: float = 4.0, alpha: float = 1.0, beta: float = 8.0):
+    """Decoupled KD (Zhao et al., CVPR 2022): alpha * TCKD + beta * NCKD, per sample (B,)."""
+    gt = F.one_hot(target, s.shape[-1]).bool()
+    ps, pt = F.softmax(s / T, -1), F.softmax(t / T, -1)
+    bs = torch.stack([(ps * gt).sum(-1), (ps * ~gt).sum(-1)], -1).clamp_min(1e-8)
+    bt = torch.stack([(pt * gt).sum(-1), (pt * ~gt).sum(-1)], -1).clamp_min(1e-8)
+    tckd = (bt * (bt.log() - bs.log())).sum(-1) * T * T
+    ls = F.log_softmax(s / T - 1000.0 * gt, -1)
+    lt = F.log_softmax(t / T - 1000.0 * gt, -1)
+    nckd = (lt.exp() * (lt - ls)).sum(-1) * T * T
+    return alpha * tckd + beta * nckd
+
+
+class HMKDLoss(nn.Module):
+    """HMKD distillation objective (Du et al., 2026), applied on top of CE:
+
+        L = CE + lambda_unc * (w_logits * DKD + w_feat * L1(F_res^S, F_res^T) + w_rel * L_rel)
+
+    with L_rel = | cos(Z_a, Z_v)^S - cos(Z_a, Z_v)^T |_1 (token-wise cross-modal cosine structure) and
+    lambda_unc = exp(-gamma * H(p_T) / log C), normalised by its batch mean (confident teacher -> more weight).
+
+    ``schedule`` is a list of [start_progress, w_logits, w_feat, w_rel]; the paper states base weights
+    0.5 / 1 / 1 annealed piecewise over early / mid / late training but not the exact values.
+    ASSUMPTION (default): early favours feature transfer, late favours logits.
+    """
+
+    def __init__(self, T: float = 4.0, dkd_alpha: float = 1.0, dkd_beta: float = 8.0, gamma: float = 1.0,
+                 w_logits: float = 0.5, w_feat: float = 1.0, w_rel: float = 1.0, schedule=None, dkd_warmup: float = 0.0):
+        super().__init__()
+        self.T, self.a, self.b, self.gamma = T, dkd_alpha, dkd_beta, gamma
+        self.base = (w_logits, w_feat, w_rel)
+        self.schedule = schedule if schedule is not None else [[0.0, 0.5, 1.0, 1.0], [0.3, 1.0, 1.0, 1.0],
+                                                              [0.7, 1.0, 0.5, 0.5]]
+        self.dkd_warmup = dkd_warmup
+        self.progress = 0.0
+
+    def set_progress(self, p: float):
+        self.progress = float(p)
+
+    def weights(self):
+        m = self.schedule[0][1:]
+        for row in self.schedule:
+            if self.progress >= row[0]:
+                m = row[1:]
+        ramp = min(1.0, self.progress / self.dkd_warmup) if self.dkd_warmup > 0 else 1.0
+        return self.base[0] * m[0] * ramp, self.base[1] * m[1], self.base[2] * m[2]
+
+    def forward(self, s, t, target):
+        C = t['logits'].shape[-1]
+        with torch.no_grad():
+            pt = F.softmax(t['logits'].float(), -1)
+            H = -(pt * pt.clamp_min(1e-8).log()).sum(-1) / math.log(C)
+            lam = torch.exp(-self.gamma * H)
+            lam = lam / lam.mean().clamp_min(1e-8)
+        wl, wf, wr = self.weights()
+        sh, th = s['hmkd'], t['hmkd']
+        dkd = dkd_per_sample(s['logits'].float(), t['logits'].float(), target, self.T, self.a, self.b)
+        feat = 0.5 * ((sh['f_res_a'].float() - th['f_res_a'].float()).abs().mean((1, 2)) +
+                      (sh['f_res_v'].float() - th['f_res_v'].float()).abs().mean((1, 2)))
+        cs = F.cosine_similarity(sh['z_a'].float(), sh['z_v'].float(), dim=-1)
+        ct = F.cosine_similarity(th['z_a'].float(), th['z_v'].float(), dim=-1)
+        rel = (cs - ct).abs().mean(-1)
+        return {'kd': wl * (lam * dkd).mean(), 'feat': wf * (lam * feat).mean(), 'rel': wr * (lam * rel).mean()}

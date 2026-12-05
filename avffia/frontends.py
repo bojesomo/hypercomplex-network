@@ -1,6 +1,8 @@
 """Audio front-ends (run on the GPU, inside the model) and video normalisation helpers."""
 from __future__ import annotations
 
+from typing import Optional
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -25,6 +27,24 @@ def simpf_pool(x: torch.Tensor, rate: float, dim: int = -1) -> torch.Tensor:
     return torch.fft.ifft(torch.fft.ifftshift(X, dim=dim), dim=dim).real * (n / T)
 
 
+def bilateral_filter(x: torch.Tensor, k: int = 5, sigma_s: float = 1.0, sigma_r: float = 6.0) -> torch.Tensor:
+    """Edge-preserving smoothing of a spectrogram (HMKD, Du et al. 2026, Eq. 5): each bin becomes a
+    weighted mean of its k x k neighbours, with weights exp(-|p-q|^2 / 2 sigma_s^2) *
+    exp(-(S(p)-S(q))^2 / 2 sigma_r^2). This suppresses isolated noise peaks (aerators, pumps) and
+    keeps the onset edges of feeding events. Differentiable. x: (..., H, W); sigma_r is in the units
+    of x (dB for LogMel)."""
+    shp = x.shape
+    y = x.reshape(-1, 1, *shp[-2:])
+    pad = k // 2
+    nb = F.unfold(F.pad(y, (pad, pad, pad, pad), mode='reflect'), k)            # (N, k*k, H*W)
+    nb = nb.view(y.shape[0], k * k, *shp[-2:])
+    r = torch.arange(k, device=x.device, dtype=x.dtype) - pad
+    ws = torch.exp(-(r[:, None] ** 2 + r[None, :] ** 2) / (2 * sigma_s ** 2)).reshape(1, k * k, 1, 1)
+    wr = torch.exp(-(nb - y) ** 2 / (2 * sigma_r ** 2))
+    w = ws * wr
+    return ((w * nb).sum(1, keepdim=True) / w.sum(1, keepdim=True).clamp_min(1e-8)).reshape(shp)
+
+
 class LogMel(nn.Module):
     """Waveform ``(B, L)`` to log-mel ``(B, 1, T, F)``, with SpecAugment while training.
 
@@ -35,13 +55,16 @@ class LogMel(nn.Module):
     """
 
     def __init__(self, sample_rate=64000, n_fft=2048, hop=1024, n_mels=64, fmin=50.0, fmax=None,
-                 freq_mask=8, time_mask=16, n_masks=2, normalize='bn', simpf=None):
+                 freq_mask=8, time_mask=16, n_masks=2, normalize='bn', simpf=None, bilateral: Optional[dict] = None,
+                 window: str = 'hann'):
         super().__init__()
         self.simpf = simpf
+        self.bilateral = bilateral  # e.g. {k: 5, sigma_s: 1.0, sigma_r: 6.0} (HMKD denoising), None = off
         fmax = min(fmax or sample_rate / 2, sample_rate / 2)
         self.mel = torchaudio.transforms.MelSpectrogram(
             sample_rate=sample_rate, n_fft=n_fft, win_length=n_fft, hop_length=hop, f_min=fmin, f_max=fmax,
-            n_mels=n_mels, power=2.0, center=True, pad_mode='reflect', norm='slaney', mel_scale='slaney')
+            n_mels=n_mels, power=2.0, center=True, pad_mode='reflect', norm='slaney', mel_scale='slaney',
+            window_fn=torch.hamming_window if window == 'hamming' else torch.hann_window)
         self.to_db = torchaudio.transforms.AmplitudeToDB(stype='power', top_db=80.0)
         self.fmask = torchaudio.transforms.FrequencyMasking(freq_mask) if freq_mask else None
         self.tmask = torchaudio.transforms.TimeMasking(time_mask) if time_mask else None
@@ -56,6 +79,8 @@ class LogMel(nn.Module):
             x = self.to_db(self.mel(wav.float()))  # (B, F, T)
             if self.simpf:
                 x = simpf_pool(x, self.simpf)
+            if self.bilateral:
+                x = bilateral_filter(x, **self.bilateral)
         if self.training:
             for _ in range(self.n_masks):
                 if self.fmask is not None:

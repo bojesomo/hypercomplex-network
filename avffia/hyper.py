@@ -50,6 +50,59 @@ def hconv(in_channels: int, out_channels: int, kernel_size, dim: int = 2, n_divs
     return conv(in_channels, out_channels, kernel_size, stride=stride, padding=padding, bias=bias)
 
 
+class PHMLinear(nn.Module):
+    """Parameterised hypercomplex multiplication (PHM) layer (Zhang et al., ICLR 2021):
+    W = sum_i A_i (x) S_i, with the n "algebra rule" matrices A_i (n x n) *learned* and the n blocks
+    S_i of size (out/n) x (in/n). The parameter count is n^3 + in*out/n.
+
+    The rules are initialised at a fixed algebra's multiplication table (the quaternion
+    Hamilton rule for n = 4, read from fast_hypercomplex), plus a little noise. The layer starts
+    as a quaternion layer and can adapt the algebra to the data.
+    """
+
+    def __init__(self, in_features: int, out_features: int, n: int = 4, bias: bool = True, init_noise: float = 0.01):
+        super().__init__()
+        assert in_features % n == 0 and out_features % n == 0
+        self.n, self.in_features, self.out_features = n, in_features, out_features
+        self.A = nn.Parameter(self._algebra_init(n) + init_noise * torch.randn(n, n, n))
+        self.S = nn.Parameter(torch.empty(n, out_features // n, in_features // n))
+        nn.init.xavier_uniform_(self.S.view(n * (out_features // n), in_features // n))
+        self.S.data /= math.sqrt(n)
+        self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
+
+    @staticmethod
+    def _algebra_init(n):
+        """A_i such that sum_i A_i (x) S_i reproduces fast_hypercomplex's block layout for algebra n."""
+        from fast_hypercomplex.utils import get_comp_mat
+        if n == 1:
+            return torch.ones(1, 1, 1)
+        comp = torch.as_tensor(get_comp_mat(n))  # (n, n) signed block indices, column-major blocks
+        A = torch.zeros(n, n, n)
+        # fast_hypercomplex: kernel block (row r, col c) = sign * W[|idx|] with idx = comp[c][r]
+        w = torch.cat([torch.arange(n), -torch.arange(1, n).flip(0)])  # index -> block id used by fast_hypercomplex
+        for c in range(n):
+            for r in range(n):
+                blk = int(w[int(comp[c][r])])  # negative comp entries index the negated blocks, as in fast_hypercomplex
+                sign = -1.0 if blk < 0 else 1.0
+                A[abs(blk), r, c] = sign
+        return A
+
+    def weight_matrix(self):
+        return torch.einsum('irc,iok->rock', self.A, self.S).reshape(self.out_features, self.in_features)
+
+    def forward(self, x):
+        return F.linear(x, self.weight_matrix(), self.bias)
+
+
+def plinear(in_features: int, out_features: int, n_divs: int = 4, bias: bool = True, kind: str = 'hyper') -> nn.Module:
+    """Linear factory: kind='hyper' (fixed algebra, fast_hypercomplex), 'phm' (learned algebra), or 'real'."""
+    if kind == 'phm' and _divisible(n_divs, in_features, out_features):
+        return PHMLinear(in_features, out_features, n_divs, bias)
+    if kind == 'real':
+        return nn.Linear(in_features, out_features, bias=bias)
+    return hlinear(in_features, out_features, n_divs, bias)
+
+
 # --------------------------------------------------------------------------------------
 # Deployment: fold hypercomplex weights into ordinary dense layers (no runtime overhead).
 # --------------------------------------------------------------------------------------
@@ -63,7 +116,14 @@ def reparameterize_hypercomplex(model: nn.Module) -> nn.Module:
     turns it into a plain dense kernel. The outputs are identical.
     """
     for name, child in list(model.named_children()):
-        if isinstance(child, HyperLinear):
+        if isinstance(child, PHMLinear):
+            w = child.weight_matrix()
+            new = nn.Linear(child.in_features, child.out_features, bias=child.bias is not None)
+            new.weight.copy_(w)
+            if child.bias is not None:
+                new.bias.copy_(child.bias)
+            setattr(model, name, new.to(w.device))
+        elif isinstance(child, HyperLinear):
             w = fast_hypercomplex(child.weight, child.n_divs, comp_mat=child.comp_mat)
             new = nn.Linear(w.shape[1], w.shape[0], bias=child.bias is not None)
             new.weight.copy_(w)
@@ -99,11 +159,12 @@ class LayerScale(nn.Module):
 
 
 class HyperMlp(nn.Module):
-    def __init__(self, dim: int, hidden: int, n_divs: int = 4, drop: float = 0.0, out_dim: Optional[int] = None):
+    def __init__(self, dim: int, hidden: int, n_divs: int = 4, drop: float = 0.0, out_dim: Optional[int] = None,
+                 kind: str = 'hyper'):
         super().__init__()
-        self.fc1 = hlinear(dim, hidden, n_divs)
+        self.fc1 = plinear(dim, hidden, n_divs, kind=kind)
         self.act = nn.GELU()
-        self.fc2 = hlinear(hidden, out_dim or dim, n_divs)
+        self.fc2 = plinear(hidden, out_dim or dim, n_divs, kind=kind)
         self.drop = nn.Dropout(drop)
 
     def forward(self, x):
@@ -114,13 +175,13 @@ class HyperAttention(nn.Module):
     """Multi-head (self- or cross-) attention whose q/k/v/out projections are hypercomplex."""
 
     def __init__(self, dim: int, num_heads: int = 4, n_divs: int = 4, qkv_bias: bool = True,
-                 attn_drop: float = 0.0, proj_drop: float = 0.0):
+                 attn_drop: float = 0.0, proj_drop: float = 0.0, kind: str = 'hyper'):
         super().__init__()
         assert dim % num_heads == 0
         self.num_heads = num_heads
-        self.q = hlinear(dim, dim, n_divs, bias=qkv_bias)
-        self.kv = hlinear(dim, 2 * dim, n_divs, bias=qkv_bias)
-        self.proj = hlinear(dim, dim, n_divs)
+        self.q = plinear(dim, dim, n_divs, bias=qkv_bias, kind=kind)
+        self.kv = plinear(dim, 2 * dim, n_divs, bias=qkv_bias, kind=kind)
+        self.proj = plinear(dim, dim, n_divs, kind=kind)
         self.attn_drop = attn_drop
         self.proj_drop = nn.Dropout(proj_drop)
 
