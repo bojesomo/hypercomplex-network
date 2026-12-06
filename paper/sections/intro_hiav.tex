@@ -1,0 +1,45 @@
+% ============================================================================
+%  Introduction of the HiAV-led paper (main_hiav.tex). Shared motivation: intro_background.tex.
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+\input{sections/intro_background}
+
+A further limitation is shared by all published AV-FFIA models: they classify a two-second clip as a
+whole, by pooling the features of the entire clip. Feeding is bursty, however. A clip of \textsc{Medium}
+intensity may contain a few strikes at the surface and a short burst of chewing sounds between quieter
+intervals, and it is exactly these short events that separate adjacent intensities. Whole-clip pooling
+averages them with the background and with the noise of pumps, bubbles and reflections. Moreover, the
+two modalities are informative \emph{at the same instants}: the sound of a strike coincides with the
+visible splash, while a pump transient has no visual counterpart. Fusing pooled clip features discards
+this temporal correspondence.
+
+We propose \textbf{HiAV-FFIA}, a hierarchical audio-visual model that reasons from short events to the
+clip. Lightweight pretrained encoders (EfficientAT for audio, X3D-M for video) are coupled stage by stage
+by a hypercomplex connector. On top of them, salient audio onsets and visual motion hotspots are turned
+into event tokens, fused into audio-visual moments, weighted by a learned relevance, and pooled into
+segments and the clip; the clip label supervises every level. Our contributions are as follows.
+\begin{itemize}
+  \item A \textbf{temporal hierarchy for FFIA} (events $\rightarrow$ moments $\rightarrow$ segments
+  $\rightarrow$ clip) that is trained only with clip labels, using weak level supervision, top-down
+  cross-scale consistency and audio-visual contrastive alignment at every level. Its relevance scores give
+  an interpretable timeline of feeding evidence. \todo{one-line finding: gain over the encoder alone, and
+  the most important step}
+  \item A \textbf{hypercomplex cross-modal connector} between pretrained encoders, which keeps time
+  explicit, mixes audio and video tokens with an efficient transformer, and writes back by cross-attention
+  and \emph{hypercomplex-component FiLM}, whose modulation is a Hamilton or learned (PHM) product of both
+  modalities, their agreement and their difference; with a lightweight slice encoder (AV-Lite) it gives a
+  complete model of 6.6\,M parameters and 2.1\,GMACs. \todo{one-line finding}
+  \item \textbf{Session context}: a zero-initialised, leakage-safe second stage in which a clip attends to
+  other clips of the same recording session. \todo{state whether it helps}
+  \item A \textbf{reproducible, leakage-aware evaluation} under four protocols (the official split,
+  5-fold cross-validation, HMKD's stratified split and a new \emph{session-disjoint} split), including a
+  re-implementation of the strongest published model under the same protocols and its pre-processing.
+  \todo{State the headline: the clip-level versus session-disjoint gap for HMKD and for HiAV-FFIA.}
+\end{itemize}
+
+The rest of the paper is organised as follows. Section~\ref{sec:related} reviews related work,
+Section~\ref{sec:prelim} introduces hypercomplex and PHM layers, Section~\ref{sec:connector} the encoders
+and connector, Section~\ref{sec:hiav} HiAV-FFIA, Section~\ref{sec:setup} the experimental set-up, and
+Section~\ref{sec:results} the results.

@@ -1,0 +1,191 @@
+% ============================================================================
+%  Pretrained encoders + hypercomplex connector: AV-MixNet and AV-Lite.
+%  Needs sections/prelim (Eqs. hlinear, phm). Figures: connector.pdf, avlite.pdf
+%  (scripts/make_arch_figures.py + scripts/export_svg_figures.js).
+% ============================================================================
+\section{Pretrained Encoders with a Hypercomplex Connector}
+\label{sec:connector}
+
+Efficient audio-visual models pair lightweight, pretrained unimodal encoders with a strong
+\emph{connector} that exchanges information between them. This section describes the connector
+we use (Fig.~\ref{fig:connector}) and two models built around it: AV-MixNet, with
+pretrained 2-D and 3-D CNNs, and AV-Lite, which runs a lightweight image encoder over temporal
+slices of the video. HiAV-FFIA (Sec.~\ref{sec:hiav}) uses AV-MixNet as its encoder.
+
+\subsection{Stage-wise encoders}
+\label{sec:stagewise}
+Both encoders are executed stage by stage. Stage $s$ of the audio encoder produces a map
+$\mathbf{h}^{a}_{s}\in\mathbb{R}^{C^{a}_{s}\times T^{a}_{s}\times F_{s}}$ (time $\times$ frequency), and
+stage $s$ of the video encoder a map
+$\mathbf{h}^{v}_{s}\in\mathbb{R}^{C^{v}_{s}\times T^{v}_{s}\times H_{s}\times W_{s}}$. After a subset
+$\mathcal{S}_c$ of the stages, a connector $\mathcal{C}_s$ updates \emph{both} maps before they enter
+the next stage,
+\begin{equation}
+  (\mathbf{h}^{a}_{s},\mathbf{h}^{v}_{s},\mathbf{z}^{(s)}) \leftarrow \mathcal{C}_s(\mathbf{h}^{a}_{s},\mathbf{h}^{v}_{s}),\qquad s\in\mathcal{S}_c,
+  \label{eq:stagewise}
+\end{equation}
+so later stages of each encoder see features already conditioned on the other modality.
+$\mathbf{z}^{(s)}\in\mathbb{R}^{T\times D}$ is a time-resolved summary of the mixed tokens, used by
+the head.
+
+\subsection{The connector: read, mix, write}
+\label{sec:conn}
+\paragraph{Read.} Each map is pooled to a small grid that \emph{keeps time}: $T\times P_a$ tokens for
+audio ($P_a$ frequency bands) and $T\times g^{2}$ tokens for video (a $g\times g$ spatial grid), with
+$T=\min(T_{\mathrm{tok}},T^{a}_{s},T^{v}_{s})$ and average plus max pooling, so that short impulsive
+events survive. The tokens are projected to a shared width $D$:
+\begin{equation}
+\begin{aligned}
+  \mathbf{A}_{t,p} &= \operatorname{LN}\big(\mathcal{L}(\bar{\mathbf{h}}^{a}_{t,p})\big) + \boldsymbol{\tau}_t + \mathbf{m}^{a} + \boldsymbol{\sigma}^{a}_{p},\\
+  \mathbf{V}_{t,p} &= \operatorname{LN}\big(\mathcal{L}(\bar{\mathbf{h}}^{v}_{t,p})\big) + \boldsymbol{\tau}_t + \mathbf{m}^{v} + \boldsymbol{\sigma}^{v}_{p},
+\end{aligned}
+  \label{eq:read}
+\end{equation}
+where $\mathcal{L}$ is a hypercomplex ($\mathcal{H}_n$), PHM ($\mathcal{P}_n$) or real linear layer (the
+\emph{layer kind}, an ablation axis), $\mathbf{m}^{a},\mathbf{m}^{v}$ are modality embeddings,
+$\boldsymbol{\sigma}_p$ slot embeddings, and $\boldsymbol{\tau}_t$ is a sinusoidal embedding of the
+normalised time $(t+\frac12)/T$. Because $\boldsymbol{\tau}_t$ depends on the position in the clip and
+not on a frame or hop index, audio and video tokens from the same instant receive the same embedding,
+although the two encoders run at different temporal resolutions.
+
+\paragraph{Mix.} The audio and video tokens form one sequence
+$\mathbf{X}=[\mathbf{A};\mathbf{V}]\in\mathbb{R}^{T(P_a+g^{2})\times D}$, processed by one efficient
+transformer layer in the style of SegFormer's spatial-reduction attention~\cite{xie2021segformer}.
+The queries are all tokens, but keys and values are reduced to one token per modality and time step,
+$\mathbf{R}=\big[\operatorname{mean}_p\mathbf{A}_{t,p};\,\operatorname{mean}_p\mathbf{V}_{t,p}\big]_{t=1}^{T}\in\mathbb{R}^{2T\times D}$:
+\begin{equation}
+\begin{aligned}
+  \mathbf{X} &\leftarrow \mathbf{X} + \boldsymbol{\gamma}_1\odot\operatorname{Attn}_{\mathcal{L}}\big(\operatorname{LN}\mathbf{X},\,\operatorname{LN}\mathbf{R}\big),\\
+  \mathbf{X} &\leftarrow \mathbf{X} + \boldsymbol{\gamma}_2\odot\mathcal{L}\big(\operatorname{GELU}(\operatorname{DWConv}_{t}(\mathcal{L}(\operatorname{LN}\mathbf{X})))\big).
+\end{aligned}
+  \label{eq:connmix}
+\end{equation}
+The attention cost is linear in the number of tokens, and the second line is a Mix-FFN whose
+depth-wise convolution runs along time. The output gives per-modality summaries
+$\tilde{\mathbf{a}}_t=\operatorname{mean}_p\mathbf{X}^{a}_{t,p}$, $\tilde{\mathbf{v}}_t=\operatorname{mean}_p\mathbf{X}^{v}_{t,p}$
+and the joint summary $\mathbf{z}^{(s)}_t$. Joint attention over all tokens, attention along time only, and hypercomplex component fusion
+(HCF\optref{sec:hcf}: learned time queries read both modalities in parallel and are mixed with their
+interaction by one Hamilton product) are alternative mixers that we ablate.
+
+\paragraph{Write.} Each map receives the sum of up to four complementary updates. For the audio map,
+with own summary $\tilde{\mathbf{o}}_t=\tilde{\mathbf{a}}_t$ and other-modality summary
+$\tilde{\mathbf{o}}'_t=\tilde{\mathbf{v}}_t$ (and the reverse for video):
+\begin{equation}
+\begin{aligned}
+  \Delta^{\mathrm{xattn}} &= \operatorname{Up}\big(\mathcal{L}_{\mathrm{out}}\operatorname{Attn}_{\mathcal{L}}(\operatorname{LN}\mathbf{A},\operatorname{LN}\mathbf{X})\big),\\
+  \Delta^{\mathrm{FiLM}} &= \boldsymbol{\gamma}_t\odot\mathbf{h} + \boldsymbol{\beta}_t,\quad
+     [\boldsymbol{\gamma}_t;\boldsymbol{\beta}_t]=\mathcal{H}_n(\tilde{\mathbf{o}}_t),\\
+  \Delta^{\mathrm{hcFiLM}} &= \boldsymbol{\gamma}'_t\odot\mathbf{h} + \boldsymbol{\beta}'_t,\quad
+     [\boldsymbol{\gamma}'_t;\boldsymbol{\beta}'_t]=\mathcal{P}_4(\mathbf{q}_t),\\
+  \Delta^{\mathrm{guide}} &= \mathbf{h}\odot\big(2\sigma(\langle\mathbf{h},\mathcal{H}_n(\tilde{\mathbf{o}}'_t)\rangle/\sqrt{C})-1\big).
+\end{aligned}
+  \label{eq:write}
+\end{equation}
+$\operatorname{Up}$ interpolates the $T\times P$ token grid back onto the map, and the FiLM
+parameters~\cite{perez2018film} are broadcast over frequency (audio) or space (video).
+The proposed \emph{hypercomplex-component FiLM} (hcFiLM) generates the modulation from the
+quaternion (with $\hat{\cdot}=\operatorname{LN}(\cdot)$)
+\begin{equation}
+\begin{aligned}
+  \mathbf{q}_t = {}&\hat{\mathbf{o}}_t\,e_0 + \hat{\mathbf{o}}'_t\,e_1\\
+  &+ (\hat{\mathbf{o}}_t\odot\hat{\mathbf{o}}'_t)\,e_2 + (\hat{\mathbf{o}}_t-\hat{\mathbf{o}}'_t)\,e_3,
+\end{aligned}
+  \label{eq:hcfilm}
+\end{equation}
+so the scale and shift applied to one modality are a signed mixture of that modality, the other
+modality, their agreement and their difference, produced by one PHM product at a quarter of the
+parameters of a dense layer. The guidance update lets audio at time $t$ attend over the video frame
+(where the feeding sound points) and video attend over frequency (which bands matter). All write
+projections are zero-initialised, and the sum is added through a per-channel layer scale,
+\begin{equation}
+\begin{gathered}
+  \mathbf{h} \leftarrow \mathbf{h} + \boldsymbol{\lambda}_s\odot\textstyle\sum_{w\in\mathcal{W}}\Delta^{w},\\
+  \boldsymbol{\lambda}_{s_k}\big|_{\mathrm{init}} = \lambda_{\mathrm{start}} + (\lambda_{\mathrm{end}}-\lambda_{\mathrm{start}})\tfrac{k}{|\mathcal{S}_c|-1},
+\end{gathered}
+  \label{eq:writeres}
+\end{equation}
+where $s_k$ is the $k$-th connector. Early connectors start smaller than late ones
+($\lambda_{\mathrm{start}}=0.01$, $\lambda_{\mathrm{end}}=0.1$), so training starts close to the two
+pretrained encoders and the model decides how much each depth should exchange. The learned
+$\boldsymbol{\lambda}_s$ are reported as a measure of where fusion is used.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/connector.pdf}
+  \caption{The cross-modal connector (Eqs.~\eqref{eq:read}--\eqref{eq:writeres}), placed after a stage of
+  both encoders. \emph{Read}: time-preserving token grids with a shared time embedding. \emph{Mix}: one
+  SRA transformer layer over all audio and video tokens. \emph{Write}: the sum of cross-attention,
+  FiLM, hypercomplex-component FiLM (hcFiLM, Eq.~\eqref{eq:hcfilm}) and guidance updates, added to each
+  map through a depth-scheduled layer scale $\boldsymbol{\lambda}_s$. Every projection is hypercomplex,
+  PHM or real (the layer-kind ablation).}
+  \label{fig:connector}
+\end{figure*}
+
+\subsection{Head}
+\label{sec:conn_head}
+The connector summaries are resampled to a common length $T_h=8$, concatenated across connectors and
+aggregated as in SegFormer's all-MLP decoder,
+$\mathbf{z}_t=\operatorname{GELU}\big(\mathcal{H}_n(\operatorname{LN}[\mathbf{z}^{(s)}_t]_{s\in\mathcal{S}_c})\big)$, and pooled by
+$\bar{\mathbf{z}}=\operatorname{LN}(\operatorname{mean}_t\mathbf{z}_t+\operatorname{max}_t\mathbf{z}_t)$.
+With $\bar{\mathbf{a}},\bar{\mathbf{v}}$ the projected and pooled last-stage tokens, the logits are
+$\boldsymbol{\ell}=\mathbf{W}_o\operatorname{GELU}\big(\mathcal{H}_n[\bar{\mathbf{z}};\mu_a\bar{\mathbf{a}};\mu_v\bar{\mathbf{v}}]\big)$,
+with auxiliary heads on $\bar{\mathbf{a}}$ and $\bar{\mathbf{v}}$. The per-sample masks
+$\mu_a,\mu_v\in\{0,1\}$ implement modality dropout\optref{sec:heads} (each modality is dropped with
+probability $p$ during training, and set to zero at test time to evaluate a missing modality); a dropped
+modality is also zeroed inside every connector.
+
+\subsection{AV-MixNet}
+\label{sec:mixnet}
+AV-MixNet uses EfficientAT mn10~\cite{schmid2023efficientat} (AudioSet) for audio and
+X3D-M~\cite{feichtenhofer2020x3d} (Kinetics-400) for video, both with four stages, and places
+connectors after stages $\mathcal{S}_c=\{1,2,3\}$ with $D=192$, $T_{\mathrm{tok}}=16$, $P_a=2$ and
+$g=2$. It has 5.85\,M parameters (0.87\,M in the connectors and head) and costs 4.9\,GMACs per clip
+($16\times224^{2}$ frames).
+
+\paragraph{Freeze-then-unfreeze training.} Fine-tuning pretrained encoders together with new,
+randomly initialised connectors from the first step lets the noisy early gradients damage the
+pretrained features. For the first 25\% of the steps, the encoder \emph{weights} are frozen, but
+activations still carry gradients, so a connector placed between two stages is trained through the
+frozen stages that follow it. The encoders are then unfrozen at $0.1\times$ the learning rate with
+a one-epoch warm-up, while their BatchNorm statistics stay fixed.
+
+\subsection{AV-Lite: lightweight slice encoders}
+\label{sec:avlite}
+AV-Lite (Fig.~\ref{fig:avlite}) asks how small the encoders can be when the connector does the
+cross-modal work. Video is encoded by a lightweight \emph{image} encoder, applied to temporal slices.
+A $3\times1\times1$ convolution with temporal stride 2 first reduces the frames to $T'=T/2$ slices,
+\begin{equation}
+\begin{gathered}
+  \tilde{\mathbf{X}} = \operatorname{Conv}^{3\times1\times1}_{\downarrow2}(\mathbf{X}^{v}),\\
+  \tilde{\mathbf{X}}_{\tau}\big|_{\mathrm{init}}=\tfrac13\textstyle\sum_{j=-1}^{1}\mathbf{X}^{v}_{2\tau+j},
+\end{gathered}
+  \label{eq:slicestem}
+\end{equation}
+initialised as a temporal average of the RGB frames, so that the ImageNet-pretrained encoder initially
+sees natural images. Each stage $s$ of the image encoder runs on every slice with shared weights, and is
+followed by a \emph{slice-join} block that exchanges information between neighbouring slices:
+\begin{equation}
+\begin{aligned}
+  \mathbf{u}^{(s)}_{\tau} &= F_s\big(\mathbf{h}^{(s-1)}_{\tau}\big),\qquad
+  \mathbf{h}^{(s)} = \mathbf{u}^{(s)} + J_s\big(\mathbf{u}^{(s)}\big),\\
+  J_s &= \mathcal{H}^{1\times1\times1}_{n}\circ\operatorname{GELU}\circ\operatorname{DWConv}^{3\times1\times1},
+\end{aligned}
+  \label{eq:slicejoin}
+\end{equation}
+with the last projection zero-initialised, so the network starts as the pretrained image encoder.
+The default image encoder is MobileNetV4-Conv-S~\cite{qin2024mobilenetv4} (1.26\,M parameters,
+0.18\,GMACs per $224^{2}$ slice), and any encoder whose stages can be run separately can be substituted
+(Table~\ref{tab:encoders}). Audio uses EfficientAT mn10. Connectors with PHM layers and the
+cross-attention plus hcFiLM writes are placed after the last two stages, $\mathcal{S}_c=\{2,3\}$, with
+$D=128$ and $T_{\mathrm{tok}}=8$. AV-Lite has 6.62\,M parameters, of which 0.92\,M are in the
+connectors and head (3.35\,M with real layers), and costs 2.1\,GMACs per clip.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/avlite.pdf}
+  \caption{AV-Lite. A temporal-stride convolution turns 16 frames into 8 slices; each stage of an
+  ImageNet image encoder runs on every slice and is followed by a zero-initialised slice-join block
+  (Eq.~\eqref{eq:slicejoin}). PHM connectors after the last two stages exchange information with the
+  EfficientAT audio stream. Bottom: the PHM layer (Eq.~\eqref{eq:phm}).}
+  \label{fig:avlite}
+\end{figure*}

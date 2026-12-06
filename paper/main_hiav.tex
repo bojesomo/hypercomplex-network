@@ -1,0 +1,58 @@
+% Standalone build of the HiAV-FFIA-led paper body (alternative to main.tex, same sections):
+% abstract, introduction, related work, preliminaries, encoder + connector, HiAV-FFIA, set-up, results
+% and conclusion. HyperAVNet is not included.
+% To use in a full paper: copy sections/, figures/, tables/ and refs.bib, then
+%   \begin{abstract}\input{sections/abstract_hiav}\end{abstract}
+%   \input{sections/intro_hiav} \input{sections/related} \input{sections/prelim}
+%   \input{sections/method} \input{sections/method_connector} \input{sections/method_hiav}
+%   \input{sections/experiments} \input{sections/results_hiavmain} \input{sections/conclusion_hiav}
+% and add the packages and the three switches below. Set \showtodosfalse to hide the review notes.
+% main_hiav.tex builds the alternative paper led by HiAV-FFIA from the same sections.
+\documentclass[10pt,twocolumn]{article}
+\usepackage[a4paper,margin=18mm,columnsep=6mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx,booktabs,xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+% review notes: visible while drafting, empty when \showtodosfalse
+\newif\ifshowtodos \showtodostrue
+\newcommand{\todo}[1]{\ifshowtodos{\color{orange!80!black}\textsf{\small[#1]}}\fi}
+
+% paper variant switches (main_hiav.tex sets the HiAV-led values)
+\newif\ifhiavmain \hiavmaintrue               % HiAV-led paper
+\newcommand{\optref}[1]{}                       % the HyperAVNet section is not included
+\newcommand{\oursname}{HiAV-FFIA}               % the model of the per-class / robustness analysis
+% Regenerate the tables for this variant with: python scripts/make_paper_assets.py --ours hiav_effat_x3d
+
+\IfFileExists{tables/macros.tex}{\input{tables/macros.tex}}{}
+
+\title{HiAV-FFIA: Hierarchical Audio-Visual Reasoning from Events to Clips\\for Fish Feeding Intensity Assessment\\[4pt]
+\large Draft manuscript}
+\author{Alabi Bojesomo \and \textit{co-authors}}
+\date{\textit{Draft} --- \today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\input{sections/abstract_hiav}
+\end{abstract}
+
+\input{sections/intro_hiav}
+\input{sections/related}
+\input{sections/prelim}
+\input{sections/method_connector}
+\input{sections/method_hiav}
+\input{sections/experiments}
+\input{sections/results_hiavmain}
+\input{sections/conclusion_hiav}
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+\end{document}

@@ -1,0 +1,121 @@
+% ============================================================================
+%  Results: HyperAVNet ablations (fusion depth, algebra, operator, teachers, deployment)
+%  Numbers: tables/*.tex and tables/macros.tex (scripts/make_paper_assets.py).
+% ============================================================================
+\subsection{Where to fuse: the deep-to-early study}
+\label{sec:depth}
+Table~\ref{tab:depth} and Fig.~\ref{fig:depth} vary the fusion set $\mathcal{S}$. Late fusion
+($\mathcal{S}=\{3\}$) gives \resLateAcc\,\%; progressive fusion from stage~1 gives \resProgAcc\,\%;
+the best setting is $\mathcal{S}=\resBestDepth$. Fusion is nearly free in compute: each additional HCF
+stage costs about 0.17\,M parameters and under 0.02\,GMACs. Disabling the cross-modal feedback of
+Eq.~\eqref{eq:feedback} at $\mathcal{S}=\{1,2,3\}$ gives \resNoFeedbackAcc\,\%.
+\todo{Interpret: does accuracy grow as fusion moves earlier, saturate, or peak at mid-level stages
+(an inverted U)? Does feedback help, and does the gain concentrate on Weak and Medium? Use the
+single-stage rows to locate the most useful depth.}
+
+\begin{table}[t]
+  \centering
+  \caption{Fusion depth (deep to early) and cross-modal feedback. Mean $\pm$ std, official split.}
+  \label{tab:depth}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \resizebox{\columnwidth}{!}{\input{tables/ablation_depth.tex}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/fusion_depth.pdf}{\includegraphics[width=\columnwidth]{figures/fusion_depth.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering pending runs \texttt{A\_fs*}}}}
+  \caption{Accuracy as fusion moves from the last stage to all stages, with and without feedback.}
+  \label{fig:depth}
+\end{figure}
+
+\subsection{Effect of the hypercomplex algebra}
+\label{sec:algebra}
+Table~\ref{tab:algebra} and Fig.~\ref{fig:algebra} replace every hypercomplex layer of the network with
+algebra $\mathbb{A}_n$. All variants share the architecture and compute and differ only in weight
+sharing. The real network ($n=1$, 7.88\,M parameters) reaches \resRealAcc\,\%, the quaternion network
+(2.14\,M) \resQuatAcc\,\% and the octonion network (1.24\,M) \resOctAcc\,\%.
+\todo{Interpret: if accuracy is maintained or improved down to $n=4$ or $n=8$, the Hamilton
+weight sharing acts as a useful structural prior on a dataset of this size; report where accuracy
+starts to drop.}
+
+\begin{table}[t]
+  \centering
+  \caption{Algebra of the whole network. Compute is identical for all $n$.}
+  \label{tab:algebra}
+  \footnotesize
+  \resizebox{\columnwidth}{!}{\input{tables/ablation_algebra.tex}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/algebra.pdf}{\includegraphics[width=\columnwidth]{figures/algebra.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering pending runs \texttt{B\_n*}}}}
+  \caption{Accuracy against parameter count for real, complex, quaternion, octonion and sedenion networks.}
+  \label{fig:algebra}
+\end{figure}
+
+\subsection{Fusion operator, regularisers and front-end}
+\label{sec:operators}
+Table~\ref{tab:ops} compares HCF with a hypercomplex attention bottleneck (MBT) at equal parameters,
+and with gated concatenation. HCF with quaternion components gives \resHCFAcc\,\% and MBT
+\resMBTAcc\,\%. In~\cite{cui2024uffia}, MBT also trailed cross-attention by a wide margin
+(72.4\% vs.\ 91.7\%), which the authors attributed to attending to the modalities one after the other.
+\todo{State whether parallel reading plus Hamilton mixing closes this gap, and whether octonion
+components (four extra interaction terms, same parameters) help.}
+The lower block of Table~\ref{tab:ops} isolates modality dropout, the auxiliary heads and the SimPF
+front-end~\cite{liu2023simpf}.
+
+\begin{table}[t]
+  \centering
+  \caption{Fusion operator (top), regularisers (middle) and audio front-end (bottom).}
+  \label{tab:ops}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \resizebox{\columnwidth}{!}{\input{tables/ablation_fusion_reg.tex}}
+\end{table}
+
+\subsection{Which teacher? Teacher ablation}
+\label{sec:teachers}
+Table~\ref{tab:teachers} reports each teacher's audio-visual and unimodal accuracy, and the accuracy
+of the student distilled from it; $\Delta$ is student minus teacher. Fig.~\ref{fig:teachers} plots
+student against teacher accuracy. Distillation from the default teacher (CNN10 + S3D,
+\resTeacherAcc\,\%) changes the student's accuracy by \resKDGain\ points over the same student trained
+without a teacher (\resNoKDAcc\,\%).
+\todo{Interpret: does a stronger teacher yield a stronger student, or does the compact HMKD pair (T10,
+about 1\,GMAC) distil as well as the larger teachers? Do the transformer teachers (T6, T8, T9) under-perform
+on AV-FFIA, as AST and ViViT did in~\cite{cui2024uffia}?}
+
+\begin{table*}[t]
+  \centering
+  \caption{Teacher ablation. Teacher params (M) and GMACs include the HCF fusion network. Student:
+  HyperAVNet-Q distilled from that teacher. $\Delta$ = student $-$ teacher accuracy.}
+  \label{tab:teachers}
+  \small
+  \resizebox{\textwidth}{!}{\input{tables/teachers.tex}}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/teacher_student.pdf}{\includegraphics[width=\columnwidth]{figures/teacher_student.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering pending teacher runs}}}
+  \caption{Teacher accuracy against the accuracy of the student distilled from it (dashed: no distillation).}
+  \label{fig:teachers}
+\end{figure}
+
+\subsection{Deployment}
+\label{sec:deploy}
+Table~\ref{tab:deploy} measures the cost of the two forms of the model on \resDeployDevice{} (batch 1).
+In training form, every hypercomplex kernel is assembled from its $n$ blocks at each forward pass.
+After reparameterisation (Sec.~\ref{sec:hyper}) the kernels are dense, and latency falls from
+\resLatTrain\,ms to \resLatDeploy\,ms. The trade-off is explicit: the hypercomplex form stores and
+transmits $n\times$ fewer parameters (2.14\,M), while the deployed dense form holds 7.88\,M parameters
+in memory and runs faster. A device can therefore receive the compact model and expand it once at load
+time.
+
+\begin{table}[t]
+  \centering
+  \caption{Training-form versus reparameterised (deployed) model. Stored: parameters kept on disk and
+  transmitted; Dense: parameters in memory after reparameterisation.}
+  \label{tab:deploy}
+  \footnotesize
+  \IfFileExists{tables/deploy.tex}{\resizebox{\columnwidth}{!}{\input{tables/deploy.tex}}}{\fbox{run \texttt{profile\_model.py --out}}}
+\end{table}

@@ -1,0 +1,50 @@
+% ============================================================================
+%  Results: robustness and per-class analysis of the proposed model (\oursname)
+%  Numbers: tables/*.tex and tables/macros.tex (scripts/make_paper_assets.py).
+% ============================================================================
+\subsection{Robustness to noise and missing modalities}
+\label{sec:robustness}
+Table~\ref{tab:robust} and Fig.~\ref{fig:robust} follow the robustness protocol of~\cite{cui2024uffia}.
+\todo{Compare the degradation at $-10$\,dB with U-FFIA (90.7\%$\to$72.6\%) and cross-attention
+(91.7\%$\to$72.7\%), only if the same bubble and pump noise was used; otherwise describe the results
+as indicative. Discuss the missing-modality columns: the auxiliary heads and masked training should
+keep useful accuracy when one modality is absent.}
+
+\begin{table*}[t]
+  \centering
+  \caption{Robustness. Audio noise at the given SNR (U-FFIA protocol); Dark: video intensities
+  $\times0.25$; Noise: Gaussian video noise, $\sigma^{2}=0.2$; $-$A / $-$V: audio / video absent.
+  Published rows from~\cite{cui2024uffia} (bubble and pump noise).}
+  \label{tab:robust}
+  \small
+  \resizebox{\textwidth}{!}{\input{tables/robustness.tex}}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/robustness_snr.pdf}{\includegraphics[width=\columnwidth]{figures/robustness_snr.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering run \texttt{scripts/make\_paper\_assets.py}}}}
+  \caption{Audio-visual accuracy as the audio SNR decreases.}
+  \label{fig:robust}
+\end{figure}
+
+\subsection{Per-class analysis}
+\label{sec:perclass}
+Table~\ref{tab:perclass} and Fig.~\ref{fig:confusion} give the per-class F1 and the confusion matrix
+of \oursname.
+\todo{Discuss the dominant confusions, expected between the adjacent intensities Weak and Medium,
+and how much the audio stream contributes to separating them.}
+
+\begin{table}[t]
+  \centering
+  \caption{Per-class F1 of \oursname, official split.}
+  \label{tab:perclass}
+  \footnotesize
+  \input{tables/per_class.tex}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/confusion.pdf}{\includegraphics[width=0.7\columnwidth]{figures/confusion.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering pending runs}}}
+  \caption{Row-normalised confusion matrix (\%) of \oursname, summed over seeds.}
+  \label{fig:confusion}
+\end{figure}

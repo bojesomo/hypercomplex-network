@@ -60,9 +60,15 @@ SEQ = ['#fcfcfb', '#cde2fb', '#86b6ef', '#3987e5', '#1c5cab', '#0d366b']  # blue
 def load_runs(roots):
     runs = []
     for root in roots:
-        for p in sorted(glob.glob(os.path.join(root, '*', 'result.json'))):
+        # flat (<root>/<run>/result.json) and split-tagged (<root>/<manifest stem>/<run>/result.json,
+        # e.g. scripts/run_hmkd.sh); tagged runs are named '<tag>/<run name>'
+        for p in sorted(glob.glob(os.path.join(root, '*', 'result.json')) +
+                        glob.glob(os.path.join(root, '*', '*', 'result.json'))):
             d = json.load(open(p))
             r = d['result']
+            parts = os.path.relpath(p, root).split(os.sep)
+            if len(parts) == 3:
+                r['name'] = f"{parts[0]}/{r.get('name') or parts[1]}"
             r['_dir'] = os.path.dirname(p)
             r['_log'] = d.get('log', [])
             runs.append(r)
@@ -144,6 +150,9 @@ def tabular(path, cols, header, rows, midrules=()):
 
 # ----------------------------------------------------------------------------- tables
 OURS = 'student_hyper_q_kd'
+OURS_LABEL = 'HyperAVNet-Q (KD)'
+LABELS = {'student_hyper_q_kd': 'HyperAVNet-Q (KD)', 'hiav_effat_x3d': 'HiAV-FFIA', 'hiav_effat_x3d_kd': 'HiAV-FFIA (KD)',
+          'mixnet_effat_x3d': 'AV-MixNet', 'lite_slice_effat': 'AV-Lite'}
 
 
 def make_tables(G, out):
@@ -160,13 +169,14 @@ def make_tables(G, out):
             ('teacher_panns_s3d', 'Teacher: CNN10 + S3D + HCF'),
             ('teacher_efficientat_movinet_a0', 'Teacher: EfficientAT + MoViNet-A0 + HCF'),
             ('student_hyper_q', 'HyperAVNet-Q (no KD)'),
-            (OURS, '\\textbf{HyperAVNet-Q (KD)}'),
+            ('student_hyper_q_kd', '\\textbf{HyperAVNet-Q (KD)}'),
             ('student_pretrained_compact', 'HyperAVNet-P (pretrained, no KD)'),
             ('student_pretrained_compact_kd', 'HyperAVNet-P (pretrained, KD)'),
             ('mixnet_effat_x3d', 'AV-MixNet: EfficientAT + X3D-M'),
             ('hiav_effat_x3d', 'HiAV-FFIA (events, moments, segments, clip)'),
             ('hiav_effat_x3d_kd', 'HiAV-FFIA (KD)'),
             ('mixnet_effat_x3d_kd', 'AV-MixNet: EfficientAT + X3D-M (KD)'),
+            ('lite_slice_effat', 'AV-Lite: MobileNetV4-S slices + EfficientAT, PHM connector'),
             ('student_hyper_o_kd', 'HyperAVNet-O (KD)')]
     first = len(rows)
     for g, label in ours:
@@ -227,7 +237,7 @@ def make_tables(G, out):
     rows = []
     for name, vals in PUB_ROBUST.items():
         rows.append([f'{name}~\\cite{{cui2024uffia}}'] + [f'{v:.1f}' for v in vals] + ['--'] * 4)
-    for g, lab in [('teacher_panns_s3d', 'Teacher (CNN10 + S3D)'), (OURS, '\\textbf{HyperAVNet-Q (KD)}')]:
+    for g, lab in [('teacher_panns_s3d', 'Teacher (CNN10 + S3D)'), (OURS, '\\textbf{\\oursname}')]:
         a = G.get(g, {'robust': {}})
         R = a['robust']
         snr = [pm(next((v for k, v in R.items() if k.endswith(f'snr{s:+d}dB')), (None, None, 0))) for s in SNRS]
@@ -241,7 +251,8 @@ def make_tables(G, out):
 
     # 7. protocols
     prot = [('P_uffia', 'Official code split (700/700 per class)'), ('P_kfold', '5-fold stratified CV'),
-            ('P_grouped', 'Session-disjoint (whole recording dates)')]
+            ('P_strat', 'Stratified 8:1:1, clip level (HMKD)'),
+            ('P_grouped', 'Session-disjoint (whole recording sessions)')]
     rows = [[lab, str(G[g]['n']) if g in G else '--', pm(get(G, g)), pm(get(G, g, 'f1'))] for g, lab in prot]
     tabular(os.path.join(T, 'protocols.tex'), 'lrrr', ['Evaluation protocol', 'Runs', 'Acc.', 'F1'], rows)
 
@@ -273,8 +284,57 @@ def make_tables(G, out):
     rows = [[lab, num(G[g]['params'] if g in G else None), pm(get(G, g)), pm(get(G, g, 'f1'))] for g, lab in hv]
     rows += [[('Session context, ' + (f'K={k}' if k else 'K=0 (no context, same head)')), '--',
               pm(get(G, f'S_ctx_K{k}')), pm(get(G, f'S_ctx_K{k}', 'f1'))] for k in ks]
+    make_new_tables(G, T)
     tabular(os.path.join(T, 'hiav_ablation.tex'), 'lrrr', ['Variant (session-disjoint split)', 'Params (M)', 'Acc.', 'F1'],
             rows, midrules=(1, 6, len(hv)))
+
+
+SPLIT_TAGS = [('avffia_uffia', 'Official'), ('avffia', 'Official'), ('avffia_strat', 'Stratified'),
+              ('avffia_stratified', 'Stratified'), ('avffia_grouped', 'Session-disj.')]
+# AV-Lite image encoders: encoder-only params (M) and GMACs per 224^2 slice, measured with timm
+ENCODERS = [('efficientvit_b0', 0.68, 0.09), ('edgenext_xx_small', 1.16, 0.20), ('mobilenetv4_conv_small', 1.26, 0.18),
+            ('ghostnetv3_100', 1.92, 0.29), ('starnet_s1', 2.68, 0.42), ('fastvit_t8', 3.17, 0.53),
+            ('convnextv2_atto', 3.39, 0.55), ('mobileone_s0', 4.27, 1.05), ('efficientvit_b1', 4.64, 0.50),
+            ('repvit_m0_9', 4.72, 0.82)]
+
+
+def make_new_tables(G, T):
+    """Tables for the HMKD reproduction across split protocols, AV-Lite, encoders and preprocessing."""
+    # 11. HMKD reproduction and AV-Lite under each split (scripts/run_hmkd.sh -> runs_hmkd/<tag>/<run>)
+    tags = []
+    for tag, lab in SPLIT_TAGS:
+        if any(g.startswith(tag + '/') for g in G) and lab not in [l for _, l in tags]:
+            tags.append((tag, lab))
+    if not tags:
+        tags = [('avffia_strat', 'Stratified'), ('avffia_grouped', 'Session-disj.')]
+    models = [('T_hmkd', 'HMKD teacher: S3D + CNN6 (re-impl.)'), ('S_hmkd', 'HMKD student, KD (re-impl.)'),
+              ('S_hmkd_ce', 'HMKD student, CE only (re-impl.)'), ('L_lite_real', 'AV-Lite, real connector'),
+              ('L_lite_hyper', 'AV-Lite, quaternion connector'), ('L_lite_phm', 'AV-Lite, PHM connector')]
+    rows = []
+    for g, lab in models:
+        first = next((G[f'{t}/{g}'] for t, _ in tags if f'{t}/{g}' in G), None)
+        accs = [get(G, f'{t}/{g}') for t, _ in tags]
+        drop = '--'
+        if len(accs) >= 2 and accs[0][0] is not None and accs[-1][0] is not None:
+            drop = f'{accs[-1][0] - accs[0][0]:+.1f}'
+        rows.append([lab, num(first and first['params']), num(first and first['gmacs'], 2)] + [pm(a) for a in accs] + [drop])
+    tabular(os.path.join(T, 'hmkd_protocols.tex'), 'lrr' + 'r' * len(tags) + 'r',
+            ['Model', 'Params (M)', 'GMACs'] + [f'Acc. {l}' for _, l in tags] + ['$\\Delta$'], rows, midrules=(3,))
+
+    # 12. AV-Lite image-encoder sweep (scripts/run_lite_encoders.sh -> runs_lite/E_<encoder>)
+    rows = [[e.replace('_', r'\_'), f'{p:.2f}', f'{m:.2f}', num(G[f'E_{e}']['params'] if f'E_{e}' in G else None),
+             num(G[f'E_{e}']['gmacs'] if f'E_{e}' in G else None), pm(get(G, f'E_{e}')), pm(get(G, f'E_{e}', 'f1'))]
+            for e, p, m in ENCODERS]
+    tabular(os.path.join(T, 'lite_encoders.tex'), 'lrrrrrr',
+            ['Image encoder', 'Enc. (M)', 'GMACs/slice', 'Model (M)', 'GMACs/clip', 'Acc.', 'F1'], rows)
+
+    # 13. HMKD preprocessing applied to our models (scripts/run_preproc_ablation.sh -> PP_<model>_<variant>)
+    mods = [('hiav', 'HiAV-FFIA'), ('mixnet', 'AV-MixNet'), ('lite', 'AV-Lite')]
+    var = [('base', 'Our pipeline'), ('aug', '+ rotation and blur'), ('mcrop', '+ motion-energy crop'),
+           ('bilat', '+ bilateral log-mel filter'), ('all', '+ all three (HMKD pipeline)')]
+    rows = [[lab] + [pm(get(G, f'PP_{m}_{v}')) for m, _ in mods] for v, lab in var]
+    tabular(os.path.join(T, 'preproc.tex'), 'l' + 'r' * len(mods), ['Pre-processing'] + [l for _, l in mods], rows,
+            midrules=(1,))
 
 
 # ----------------------------------------------------------------------------- deployment
@@ -321,6 +381,10 @@ def make_macros(G, out, extra=None):
         'MBTAcc': v('C_mbt'), 'HCFAcc': v('C_hcf_q'), 'OfficialAcc': v('P_uffia'), 'KfoldAcc': v('P_kfold'),
         'GroupedAcc': v('P_grouped'),
         'PAcc': v('student_pretrained_compact'), 'PKDAcc': v('student_pretrained_compact_kd'),
+        'StratAcc': v('P_strat'), 'HiAVAcc': v('H_full'), 'HiAVNoHierAcc': v('H_mixnet_only'),
+        'HiAVOffAcc': v('hiav_effat_x3d'), 'MixNetAcc': v('M_mix_sra') if 'M_mix_sra' in G else v('mixnet_effat_x3d'),
+        'HMKDStrat': v(next((g for g in ('avffia_strat/S_hmkd', 'avffia_stratified/S_hmkd') if g in G), 'avffia_strat/S_hmkd')),
+        'HMKDGrouped': v('avffia_grouped/S_hmkd'),
     }
     m.update(extra or {})
     with open(os.path.join(out, 'tables', 'macros.tex'), 'w') as f:
@@ -361,7 +425,7 @@ def make_figures(G, out):
     for n, g, a in early + later:
         dx, dy, ha = off.get(n, (4, -3, 'left'))
         ax.annotate(n, (g, a), xytext=(dx, dy), textcoords='offset points', fontsize=6, color=MUTED, ha=ha)
-    ours = [(lab, G[g]) for g, lab in [(OURS, 'HyperAVNet-Q (KD)'), ('student_hyper_o_kd', 'HyperAVNet-O (KD)'),
+    ours = [(lab, G[g]) for g, lab in [(OURS, OURS_LABEL), ('student_hyper_o_kd', 'HyperAVNet-O (KD)'),
                                        ('teacher_panns_s3d', 'Our teacher')] if g in G and G[g]['gmacs']]
     if ours:
         ax.errorbar([a['gmacs'] for _, a in ours], [a['acc'][0] for _, a in ours],
@@ -381,7 +445,7 @@ def make_figures(G, out):
     styles = [(C2, 's'), (C3, '^'), (C4, 'D')]
     for (name, vals), (c, mk) in zip(PUB_ROBUST.items(), styles):
         ax.plot(SNRS, vals[1:], color=c, marker=mk, label=f'{name} [U-FFIA]')
-    for g, lab in [(OURS, 'HyperAVNet-Q (KD)')]:
+    for g, lab in [(OURS, OURS_LABEL)]:
         if g in G and G[g]['robust']:
             R = G[g]['robust']
             pts = [(s, next((v for k, v in R.items() if k.endswith(f'snr{s:+d}dB')), (None,))[0]) for s in SNRS]
@@ -492,7 +556,10 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--runs', nargs='*', default=None, help='run roots (default: every runs*/ folder)')
     ap.add_argument('--out', default='paper')
+    ap.add_argument('--ours', default=OURS, help='run group of the proposed model (main_hiav.tex: hiav_effat_x3d)')
     a = ap.parse_args()
+    OURS = a.ours
+    OURS_LABEL = LABELS.get(OURS, OURS)
     roots = a.runs if a.runs else sorted(d for d in glob.glob('runs*') if os.path.isdir(d))
     G = aggregate(load_runs(roots))
     make_tables(G, a.out)

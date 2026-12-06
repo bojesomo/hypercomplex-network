@@ -6,40 +6,7 @@
 \section{Introduction}
 \label{sec:intro}
 
-Feed is one of the largest operating costs in aquaculture, and how it is dispensed directly affects
-productivity, water quality and fish welfare~\cite{atoum2014feeding,yang2021smartfish}. Most feeding
-machines still run on fixed schedules or on the judgement of an operator, so fish are underfed when
-appetite is high and overfed when it is low. The uneaten feed is wasted and degrades the water.
-\emph{Fish feeding intensity assessment} (FFIA) estimates the appetite of a group of fish during feeding,
-usually as an ordinal level from \textsc{None} to \textsc{Strong}. It is the sensing step needed to close
-the loop between feeding machines and the fish~\cite{an2021behaviour,zhou2019ffia}.
-
-Most FFIA systems are vision-based. They classify single images~\cite{zhou2019ffia,yang2021effnetb2,zhang2023msif}
-or exploit motion through optical flow and 3-D convolutions~\cite{ubina2021ffia}. Vision captures
-aggregation and surface agitation directly, but it suffers from low light, reflections, turbidity
-and occlusion, and video models are expensive to run on site. Acoustic FFIA uses the sounds of feeding,
-such as chewing, tail slapping and splashing, picked up by a hydrophone~\cite{cui2022affia3k}. It is
-unaffected by lighting and cheap to process, but it is sensitive to the bubble and pump noise that is
-ever-present in recirculating systems. The two modalities fail under different conditions, which
-makes them natural partners. The release of AV-FFIA~\cite{cui2024uffia}, 27,000 synchronised
-audio-visual clips of \textit{Oplegnathus punctatus} labelled into four intensities, made this
-combination measurable. U-FFIA showed that fusion beats either modality, especially in noise, and
-that a unified model can lower the cost~\cite{cui2024uffia}.
-
-Accuracy on AV-FFIA has since risen quickly, with later works reporting 95--98\%
-\cite{acafnet2025,dynagate2026,hmmfnet2026,hmkd2026,ldmf2026}. Three problems remain open, however.
-\emph{First, efficiency.} The fusion models of~\cite{cui2024uffia} cost 15--69\,GMACs and 21--48\,M
-parameters per two-second clip. Recent compact models help, but parameter count, memory and the
-cost of transmitting models to edge devices on farms still matter.
-\emph{Second, how and where to fuse.} Fusion is usually done once, by concatenation, cross-attention
-or attention bottlenecks, at a fixed depth. On AV-FFIA these choices behave very differently: the
-attention bottleneck (MBT~\cite{nagrani2021mbt}) reached only 72.4\% against 91.7\% for cross-attention
-in~\cite{cui2024uffia}, and there has been no systematic study of the depth at which audio and video
-should interact.
-\emph{Third, evaluation.} Published numbers rest on incompatible protocols: the official random split,
-5-fold cross-validation, and filtered subsets of the data. Moreover, every split is drawn at clip level,
-although the clips are consecutive two-second segments of one-minute recordings. Near-duplicate
-neighbours can therefore appear in both training and test, which may inflate accuracy.
+\input{sections/intro_background}
 
 Hypercomplex neural networks offer a principled answer to the first two problems.
 A layer over a hypercomplex algebra (complex numbers, quaternions, octonions, sedenions) shares one set
@@ -69,13 +36,19 @@ contributions are as follows.
   \item \textbf{Multi-level distillation} at the logit, embedding and relation levels from pretrained
   audio and video teachers, together with a \textbf{teacher ablation} over ten backbone pairs that
   tests whether a stronger teacher yields a stronger student. \todo{one-line finding}
-  \item A \textbf{reproducible evaluation} under three protocols (the official split, 5-fold
-  cross-validation, and a new \emph{session-disjoint} split), with a noise and missing-modality
+  \item \textbf{Pretrained-encoder variants with a hypercomplex connector}: AV-MixNet and AV-Lite place a
+  read--mix--write connector between the stages of pretrained audio and video encoders, with
+  hypercomplex-component FiLM and learned (PHM) algebras, and HiAV-FFIA adds a temporal hierarchy of
+  events, moments and segments on top. \todo{one-line finding}
+  \item A \textbf{reproducible evaluation} under four protocols (the official split, 5-fold
+  cross-validation, HMKD's stratified split, and a new \emph{session-disjoint} split), a re-implementation
+  of the strongest published model under the same protocols, and a noise and missing-modality
   robustness study. \todo{State the headline: accuracy relative to the strongest comparable result,
   and the gap between clip-level and session-disjoint accuracy.}
 \end{itemize}
 
 The rest of the paper is organised as follows. Section~\ref{sec:related} reviews FFIA, audio-visual
-fusion, hypercomplex networks and efficient models. Section~\ref{sec:method} presents HyperAVNet,
-Section~\ref{sec:setup} the experimental set-up, and Section~\ref{sec:results} the results and
+fusion, hypercomplex networks and efficient models. Section~\ref{sec:prelim} introduces hypercomplex and PHM layers,
+Section~\ref{sec:method} presents HyperAVNet, Section~\ref{sec:connector} the pretrained-encoder models and
+their connector, Section~\ref{sec:hiav} HiAV-FFIA, Section~\ref{sec:setup} the experimental set-up, and Section~\ref{sec:results} the results and
 ablations.

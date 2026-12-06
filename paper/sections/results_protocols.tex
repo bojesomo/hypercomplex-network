@@ -1,0 +1,63 @@
+% ============================================================================
+%  Results: evaluation protocols, HMKD re-implementation, pre-processing
+%  Numbers: tables/*.tex and tables/macros.tex (scripts/make_paper_assets.py).
+% ============================================================================
+\subsection{Evaluation protocol and data leakage}
+\label{sec:protocols}
+Table~\ref{tab:protocols} evaluates the same model under the four protocols of Sec.~\ref{sec:setup}:
+\resOfficialAcc\,\% on the official split, \resKfoldAcc\,\% under 5-fold CV, \resStratAcc\,\% on
+the stratified 8:1:1 split, and \resGroupedAcc\,\% on the session-disjoint split. The three clip-level
+protocols differ only in how many clips are held out and in the class balance of the test set; the
+session-disjoint split is the only one that removes the near-duplicate neighbours of each test clip
+from the training set.
+\todo{If the session-disjoint accuracy is markedly lower, state that clip-level random splits
+overestimate generalisation on AV-FFIA, and that published results above 95\% should be read with this
+in mind.}
+
+\begin{table}[t]
+  \centering
+  \caption{One model under four evaluation protocols.}
+  \label{tab:protocols}
+  \footnotesize
+  \resizebox{\columnwidth}{!}{\input{tables/protocols.tex}}
+\end{table}
+
+\subsection{Re-implementing HMKD under clip-level and session-disjoint splits}
+\label{sec:hmkd}
+HMKD~\cite{hmkd2026} reports the highest accuracy on AV-FFIA (98.62\% for its S3D + CNN6 teacher and
+97.47\% for its MoViNet-A0 + EfficientAT student). Its split is described as session-level, but its
+per-class train/validation/test counts are exactly those of a stratified \emph{clip-level} 8:1:1 split
+(Sec.~\ref{sec:setup}). Table~\ref{tab:hmkd} runs our re-implementation (Sec.~\ref{sec:setup}) and AV-Lite
+on both the stratified split and the session-disjoint split. The HMKD student reaches \resHMKDStrat\,\%
+on the stratified split and \resHMKDGrouped\,\% on the session-disjoint split.
+\todo{If the re-implementation approaches the published numbers on the stratified split, this validates
+it; the drop to the session-disjoint split then quantifies how much of the published accuracy comes from
+near-duplicate neighbours. Compare the drop of each model: a model that generalises across sessions should
+lose less.}
+
+\begin{table*}[t]
+  \centering
+  \caption{HMKD re-implemented (top) and AV-Lite with three connector layer kinds (bottom), each on the
+  stratified clip-level 8:1:1 split (HMKD's protocol) and on the session-disjoint split.
+  $\Delta$: session-disjoint minus stratified accuracy. Mean $\pm$ std over seeds.}
+  \label{tab:hmkd}
+  \small
+  \input{tables/hmkd_protocols.tex}
+\end{table*}
+
+\subsection{Pre-processing and augmentation}
+\label{sec:preproc}
+HMKD's pipeline adds three components to ours: small rotations and mild blur, a motion-energy crop, and
+a bilateral filter on the log-mel spectrogram (Sec.~\ref{sec:setup}). Table~\ref{tab:preproc} adds them
+one at a time to our models on the session-disjoint split. This separates the contribution of the
+pre-processing from that of the architecture.
+\todo{State which component helps (augmentation is expected to help most across sessions), and whether
+the crop hurts when splashes or reflections pull the window away from the feeding area.}
+
+\begin{table}[t]
+  \centering
+  \caption{HMKD pre-processing applied to our models, session-disjoint split, accuracy (\%).}
+  \label{tab:preproc}
+  \footnotesize
+  \resizebox{\columnwidth}{!}{\input{tables/preproc.tex}}
+\end{table}

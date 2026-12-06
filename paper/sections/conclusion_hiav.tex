@@ -1,0 +1,27 @@
+% ============================================================================
+%  Conclusion of the HiAV-led paper (main_hiav.tex).
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented HiAV-FFIA, a hierarchical audio-visual model for fish feeding intensity assessment. It
+treats a clip as a sequence of short audio-visual events rather than as one pooled vector: event tokens
+from audio onsets and visual motion hotspots are fused into moments as quaternion components, weighted by
+a learned relevance, and aggregated into segments and the clip, with every level trained from clip labels
+alone. The two lightweight pretrained encoders are coupled by a hypercomplex connector whose
+FiLM modulation is a Hamilton or learned (PHM) product of both modalities and their interaction.
+
+HiAV-FFIA reaches \resHiAVOffAcc\% on the official split and \resHiAVAcc\% on the session-disjoint split,
+against \resHiAVNoHierAcc\% for its encoder alone. \todo{State which hierarchical step matters most, the
+effect of session context, and the comparison with the re-implemented HMKD under both protocols.}
+On clip-level random splits, near-duplicate neighbours of a test clip are in the training set; the gap
+between these splits and the session-disjoint split \todo{(state it)} shows that published accuracies
+above 95\% overestimate generalisation to new recordings, and we recommend session-disjoint evaluation
+as the default for AV-FFIA.
+
+\paragraph{Limitations and future work.} AV-FFIA covers one species in one tank, so validation on farm
+data and other species is the next step. The relevance scores give a timeline of feeding evidence, but
+they are learned without event-level labels and should be validated against annotated events. The
+hierarchy runs on two-second clips; a streaming, causal version that carries the session context
+forward in time would suit closed-loop feeding control. We release our code, the split files for all four
+protocols with their hashes, and the trained models.

@@ -13,17 +13,21 @@ release disagree on the clip count, so we report the number of clips we used (\t
 release our split files.
 
 \paragraph{Evaluation protocols.} Published AV-FFIA results use incompatible protocols, so we
-evaluate under three and state the protocol with every number.
+evaluate under four and state the protocol with every number.
 (i)~\emph{Official split}: the U-FFIA rule (each class shuffled with seed 25; 700 test and 700
 validation clips per class; the rest for training), applied to a \emph{sorted} file list so that the
 split is deterministic. We publish its hash. This is the protocol of~\cite{cui2024uffia,dynagate2026}.
 (ii)~\emph{5-fold stratified cross-validation}, as in~\cite{hmmfnet2026}; one fold is the test set, and
 one-eighth of the remaining clips is held out for model selection.
-(iii)~\emph{Session-disjoint split}: whole recording sessions (dates) are assigned to the train,
-validation or test set. The clips are two-second segments of one-minute recordings, so every
-clip-level random split, including (i) and (ii), places near-duplicate neighbours in both train and
-test. Protocol (iii) measures generalisation to unseen sessions; to our knowledge it is the first
-leakage-free result on AV-FFIA.
+(iii)~\emph{Stratified 8:1:1}: within each class, $\operatorname{round}(0.8N_c)$ clips for training,
+$\lceil0.1N_c\rceil$ for testing and the rest for validation. These are exactly the per-class counts
+reported by HMKD~\cite{hmkd2026} (e.g.\ 6062/757/758 of the 7577 \textsc{Strong} clips), so we use this
+protocol to compare with it, although it was described as session-level.
+(iv)~\emph{Session-disjoint split}: whole recording sessions (the folders above the class folders) are
+assigned to the train, validation or test set. The clips are two-second segments of one-minute
+recordings, so every clip-level random split, including (i)--(iii), places near-duplicate neighbours in
+both train and test. Protocol (iv) measures generalisation to unseen sessions; to our knowledge it is the
+first leakage-free result on AV-FFIA.
 
 \paragraph{Pre-processing and augmentation.} Audio is resampled to 64\,kHz and cropped or padded to 2\,s.
 Log-mel spectrograms follow U-FFIA (window 2048, hop 1024, 128 bins). Training uses SpecAugment
@@ -34,10 +38,29 @@ short side of 128 (student) or 256 (teacher), then randomly cropped to $112^{2}$
 augmentation. Under distillation the student receives the teacher's $224^{2}$ input and resizes it to
 $112^{2}$ internally, so both models see exactly the same augmented clip.
 
+\paragraph{HMKD pre-processing.} For the comparison with HMKD and as an ablation of our models
+(Table~\ref{tab:preproc}), we also implement its pipeline. (a)~\emph{Augmentation}: rotations of up to
+$\pm5^{\circ}$ (probability 0.3) and a mild Gaussian blur (probability 0.2), added to flips and
+brightness/contrast jitter. (b)~\emph{Motion-energy crop}: with grey frames $G_t$, the motion energy
+$M(x,y)=\sum_t|G_{t+1}(x,y)-G_t(x,y)|$ is summed over rows, $e(x)=\sum_y M(x,y)$, and the clip is cropped
+to the horizontal window of width $w_c$ with the largest $\sum_{x\in[x_0,x_0+w_c)}e(x)$, at training and
+test time; we use a square window ($w_c$ equal to the frame height). (c)~\emph{Bilateral filtering} of
+the log-mel spectrogram~\cite{tomasi1998bilateral}, which smooths stationary noise while keeping sharp
+onsets:
+\begin{equation}
+\begin{gathered}
+  \tilde{S}(\mathbf{u}) = \frac{\sum_{\mathbf{u}'\in\mathcal{N}(\mathbf{u})}\kappa(\mathbf{u},\mathbf{u}')\,S(\mathbf{u}')}{\sum_{\mathbf{u}'\in\mathcal{N}(\mathbf{u})}\kappa(\mathbf{u},\mathbf{u}')},\\
+  \kappa(\mathbf{u},\mathbf{u}') = e^{-\|\mathbf{u}-\mathbf{u}'\|^{2}/2\sigma_s^{2}}\,e^{-(S(\mathbf{u})-S(\mathbf{u}'))^{2}/2\sigma_r^{2}},
+\end{gathered}
+  \label{eq:bilateral}
+\end{equation}
+over a $5\times5$ time--frequency neighbourhood $\mathcal{N}$, with $\sigma_s=1$ and $\sigma_r=6$\,dB
+(0.3 on EfficientAT's normalised log-mel).
+
 \paragraph{Teachers.} The default teacher pairs the strongest pretrained single-modality models on
 AV-FFIA~\cite{cui2024uffia}: AudioSet PANNs CNN10~\cite{kong2020panns} and Kinetics-400
-S3D~\cite{xie2018s3d}. Their last four stages are fused by HCF ($\mathcal{S}=\{0,1,2,3\}$, $D=384$,
-$N_b=16$), giving 15.9\,M parameters and 21.5\,GMACs. The teacher ablation (Table~\ref{tab:teachers})
+S3D~\cite{xie2018s3d}. Their last four stages are fused by HCF\optref{sec:hcf} ($\mathcal{S}=\{0,1,2,3\}$, $D=384$,
+$N_b=16$), giving 15.9\,M parameters and 21.5\,GMACs. \ifhiavmain\else The teacher ablation (Table~\ref{tab:teachers})
 varies the backbone pair over ten configurations (T1--T10), changing one modality at a time where
 possible:
 \begin{itemize}
@@ -47,22 +70,44 @@ mn10~\cite{schmid2023efficientat};
 X3D-M~\cite{feichtenhofer2020x3d}, VideoMAE-B~\cite{tong2022videomae}, and MoViNet-A0~\cite{kondratyuk2021movinets}.
 \end{itemize}
 T10 reproduces the EfficientAT + MoViNet-A0 teacher pair of~\cite{hmkd2026}. Each teacher is trained with
-the same recipe, and a student is distilled from each.
+the same recipe, and a student is distilled from each.\fi
 
+\ifhiavmain\else
 \paragraph{Student variants.} HyperAVNet-Q is the fully hypercomplex student of Sec.~\ref{sec:method},
 trained from scratch. HyperAVNet-P keeps the hypercomplex projectors, HCF fusion and heads, but replaces
 the student backbones with compact pretrained networks: EfficientAT mn04~\cite{schmid2023efficientat} for
 audio and MoViNet-A0~\cite{kondratyuk2021movinets} for video at $172^{2}$. This gives 1.89\,M parameters
 and 0.88\,GMACs, and tests how much of the gap to the teacher is due to pretraining rather than
 architecture.
+\fi
+
+\paragraph{Pretrained-encoder models.} AV-MixNet, AV-Lite and HiAV-FFIA use 2\,s of audio at 64\,kHz
+(EfficientAT resamples it to 32\,kHz internally) and 16 frames resized to a short side of 256 and cropped
+to $224^{2}$. They are trained for 40 epochs with AdamW, a peak learning rate of $10^{-3}$ for the new
+modules and $10^{-4}$ for the pretrained encoders, batch size 16 (AV-MixNet, HiAV-FFIA) or 32 (AV-Lite),
+the freeze-then-unfreeze schedule of Sec.~\ref{sec:mixnet} (frozen for the first 25\% of the steps), and
+modality dropout $p=0.1$. The session-context head of HiAV-FFIA is trained for 30 epochs on cached
+embeddings, with $K\in\{0,4,8,16\}$.
 
 \paragraph{Baselines.} We compare against the results published by
 \cite{cui2024uffia,acafnet2025,dynagate2026,hmmfnet2026,hmkd2026,ldmf2026}, each with its stated protocol,
 and against models we re-train under our protocol: a real-valued late-concatenation model with the
-teacher's backbones, the teachers, and HyperAVNet without distillation. Re-runs of the same
+teacher's backbones, the teachers, \ifhiavmain and AV-MixNet without the hierarchy.\else and HyperAVNet without distillation.\fi Re-runs of the same
 cross-attention baseline in different works vary by about 1.5 percentage points (91.7\%~\cite{cui2024uffia},
 92.4\%~\cite{dynagate2026}, 93.4\%~\cite{acafnet2025}). We therefore regard differences of that size
 across papers as inconclusive, and draw conclusions only from comparisons within our own pipeline.
+
+\paragraph{HMKD re-implementation.} HMKD~\cite{hmkd2026} is not publicly available, so we re-implement
+it from the paper: the reliability-aware gate (waveform and inter-frame-difference energies blended with
+a semantic gate, with a blend coefficient annealed from 0 to 1), the bidirectional cross-attention fusion
+with low-rank bilinear interaction (512 dimensions, 8 heads), the decision-level fusion with class-wise
+weights and Clip-DropMix, and the uncertainty-weighted distillation objective (decoupled KD~\cite{zhao2022dkd}
+with $\tau=4$, $\alpha=1$, $\beta=8$, an $\ell_1$ feature term and a cross-modal relation term), with its
+optimiser settings (AdamW, $3\times10^{-4}$, batch 28, 200 epochs) and pre-processing (25 frames at
+$224^{2}$, 32\,kHz audio). Details the paper does not give are set as follows: gate sharpness $\kappa=1$,
+a common sequence length of 8 tokens, Clip-DropMix probability 0.5, and a piecewise loss schedule; the
+EfficientAT width of the student is not stated, and we use mn10. Our teacher has 16.1\,M parameters
+(published: 15.81\,M) and our student 7.9\,M (published: 6.33\,M).
 
 \paragraph{Implementation details.} Models are trained with AdamW ($\beta=(0.9,0.999)$, weight decay
 0.05, none on normalisation, bias and token parameters), batch size 32 (student) or 16 (teacher), and a
@@ -81,5 +126,4 @@ macro-F1, plus audio-only and video-only accuracy from the auxiliary heads. Robu
 \cite{cui2024uffia}: noise is added to the whole audio clip at an SNR of $-10$, $-5$, $0$, $10$ or 20\,dB,
 using bubble and pump recordings (\todo{or white noise if the recordings are unavailable; state
 which}). Video is corrupted by darkness (intensities $\times0.25$) and additive Gaussian noise
-($\sigma^{2}=0.2$). We also evaluate with the audio or the video absent ($\mu_a=0$ or $\mu_v=0$ in
-Eq.~\eqref{eq:heads}). All corruptions are seeded, so every model sees identical corrupted inputs.
+($\sigma^{2}=0.2$). We also evaluate with the audio or the video absent ($\mu_a=0$ or $\mu_v=0$\optref{sec:heads}). All corruptions are seeded, so every model sees identical corrupted inputs.

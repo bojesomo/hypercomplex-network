@@ -1,0 +1,53 @@
+% ============================================================================
+%  Results: AV-MixNet connector ablation, AV-Lite connector layer kinds and image encoders
+%  Numbers: tables/*.tex and tables/macros.tex (scripts/make_paper_assets.py).
+% ============================================================================
+\subsection{The connector: what to mix, what to write, and where}
+\label{sec:res_connector}
+Table~\ref{tab:mixnet} ablates the connector of AV-MixNet (Sec.~\ref{sec:conn}). The default (SRA mixing,
+cross-attention and FiLM writes, connectors after stages 1--3) reaches \resMixNetAcc\,\%.
+The first block changes the mixer, the second the write operations, the third the connector
+positions, and the fourth the training schedule.
+\todo{Interpret: is SRA as good as full joint attention at lower cost? Which write matters most? Do
+early connectors help, or is one connector at the end of the encoders enough? How much does the
+freeze-then-unfreeze schedule contribute?}
+Fig.~\ref{fig:mixerscales} shows the learned output scales $\boldsymbol{\lambda}_s$ of
+Eq.~\eqref{eq:writeres}, i.e.\ how strongly each connector writes into each stream after training.
+\todo{Describe where the model chose to fuse, and whether audio or video receives more.}
+
+\begin{table*}[t]
+  \centering
+  \caption{AV-MixNet connector ablation (official split). Blocks: mixer; write operations; connector
+  positions $\mathcal{S}_c$; schedule and BatchNorm.}
+  \label{tab:mixnet}
+  \small
+  \input{tables/mixnet_ablation.tex}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/mixer_scales.pdf}{\includegraphics[width=0.85\columnwidth]{figures/mixer_scales.pdf}}{\fbox{\parbox{0.9\columnwidth}{\centering pending AV-MixNet runs}}}
+  \caption{Learned connector output scales $|\boldsymbol{\lambda}_s|$ per stage and target stream
+  (initialised at 0.01, 0.055 and 0.1).}
+  \label{fig:mixerscales}
+\end{figure}
+
+\subsection{AV-Lite: connector algebra and lightweight encoders}
+\label{sec:res_lite}
+The lower block of Table~\ref{tab:hmkd} compares the three layer kinds of the AV-Lite connector at a
+fixed architecture. The PHM and quaternion connectors have 0.92\,M parameters and the real one
+3.35\,M, at the same compute.
+\todo{Interpret: does the learned algebra (PHM) improve on the fixed quaternion rule, and does either
+match the real connector with $3.6\times$ fewer parameters?}
+Table~\ref{tab:encoders} replaces the image encoder that runs on each video slice.
+\todo{Identify the accuracy--cost knee, e.g.\ whether encoders below 0.2\,GMACs per slice lose accuracy.}
+
+\begin{table}[t]
+  \centering
+  \caption{AV-Lite image encoders. Enc.: parameters of the encoder alone; GMACs per $224^{2}$ slice and
+  per clip (8 slices plus audio and connectors).}
+  \label{tab:encoders}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \resizebox{\columnwidth}{!}{\input{tables/lite_encoders.tex}}
+\end{table}

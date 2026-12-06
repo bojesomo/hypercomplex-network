@@ -2,9 +2,11 @@
 % set-up, results and conclusion.
 % To use in a full paper: copy sections/, figures/, tables/ and refs.bib, then
 %   \begin{abstract}\input{sections/abstract}\end{abstract}
-%   \input{sections/introduction} \input{sections/related} \input{sections/method}
+%   \input{sections/introduction} \input{sections/related} \input{sections/prelim}
+%   \input{sections/method} \input{sections/method_connector} \input{sections/method_hiav}
 %   \input{sections/experiments} \input{sections/results} \input{sections/conclusion}
-% and add the packages below. Set \showtodosfalse to hide the review notes.
+% and add the packages and the three switches below. Set \showtodosfalse to hide the review notes.
+% main_hiav.tex builds the alternative paper led by HiAV-FFIA from the same sections.
 \documentclass[10pt,twocolumn]{article}
 \usepackage[a4paper,margin=18mm,columnsep=6mm]{geometry}
 \usepackage[T1]{fontenc}
@@ -20,6 +22,11 @@
 % review notes: visible while drafting, empty when \showtodosfalse
 \newif\ifshowtodos \showtodostrue
 \newcommand{\todo}[1]{\ifshowtodos{\color{orange!80!black}\textsf{\small[#1]}}\fi}
+
+% paper variant switches (main_hiav.tex sets the HiAV-led values)
+\newif\ifhiavmain \hiavmainfalse              % HyperAVNet-led paper
+\newcommand{\optref}[1]{~(Sec.~\ref{#1})}     % references into the HyperAVNet section
+\newcommand{\oursname}{HyperAVNet-Q (KD)}      % the model of the per-class / robustness analysis
 
 \IfFileExists{tables/macros.tex}{\input{tables/macros.tex}}{}
 
@@ -37,7 +44,10 @@
 
 \input{sections/introduction}
 \input{sections/related}
+\input{sections/prelim}
 \input{sections/method}
+\input{sections/method_connector}
+\input{sections/method_hiav}
 \input{sections/experiments}
 \input{sections/results}
 \input{sections/conclusion}

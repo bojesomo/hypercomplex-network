@@ -1,0 +1,101 @@
+% ============================================================================
+%  Preliminaries shared by all models (problem, hypercomplex and PHM layers).
+%  \input{sections/prelim} before any of method.tex, method_connector.tex, method_hiav.tex.
+% ============================================================================
+\section{Preliminaries}
+\label{sec:prelim}
+
+\subsection{Problem formulation}
+\label{sec:problem}
+Each sample of AV-FFIA is a synchronised two-second clip $(\mathbf{x}^{a}, \mathbf{X}^{v})$, where
+$\mathbf{x}^{a}\in\mathbb{R}^{L}$ is the hydrophone waveform ($L = 2f_s$, $f_s = 64$\,kHz) and
+$\mathbf{X}^{v}\in[0,1]^{3\times T\times H\times W}$ holds $T$ RGB frames sampled uniformly from the
+overhead camera. The label $y\in\mathcal{Y}=\{\textsc{None},\textsc{Weak},\textsc{Medium},\textsc{Strong}\}$
+is the feeding intensity. We learn $f_{\theta}:(\mathbf{x}^{a},\mathbf{X}^{v})\mapsto\mathbf{p}\in\Delta^{|\mathcal{Y}|-1}$ with
+two goals that pull in opposite directions: high accuracy, robust to the acoustic and visual
+corruptions typical of aquaculture (bubbles, pumps, low light, reflections), and a small
+parameter and compute budget for on-site deployment.
+
+\subsection{Hypercomplex layers}
+\label{sec:hyper}
+Let $\mathbb{A}_n$ be a hypercomplex algebra of dimension $n\in\{2,4,8,16\}$ (complex numbers,
+quaternions, octonions, sedenions, obtained by the Cayley--Dickson construction), with basis
+$\{e_0,\dots,e_{n-1}\}$ and multiplication table
+\begin{equation}
+  e_i\,e_j = \sigma_{ij}\, e_{\pi(i,j)},
+  \label{eq:table}
+\end{equation}
+with signs $\sigma_{ij}\in\{-1,+1\}$ and indices $\pi(i,j)\in\{0,\dots,n-1\}$.
+A feature vector $\mathbf{x}\in\mathbb{R}^{d_{\mathrm{in}}}$ is split into $n$ components,
+$\mathbf{x}=[\mathbf{x}_0;\dots;\mathbf{x}_{n-1}]$ with $\mathbf{x}_j\in\mathbb{R}^{d_{\mathrm{in}}/n}$,
+i.e.\ it is read as $\sum_j \mathbf{x}_j e_j$. A hypercomplex weight
+$\mathbf{W}=\sum_{k}\mathbf{W}_k e_k$ with real blocks $\mathbf{W}_k\in\mathbb{R}^{(d_{\mathrm{out}}/n)\times(d_{\mathrm{in}}/n)}$
+acts on it by the algebra product, which in matrix form is
+\begin{equation}
+\begin{gathered}
+  \mathbf{y}_i = \sum_{j=0}^{n-1} s_{ij}\,\mathbf{W}_{c(i,j)}\,\mathbf{x}_j + \mathbf{b}_i,\\
+  \mathbf{K}(\mathbf{W}) = \big[\, s_{ij}\,\mathbf{W}_{c(i,j)} \,\big]_{i,j=0}^{n-1}\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}},
+\end{gathered}
+  \label{eq:hlinear}
+\end{equation}
+where the block index $c(i,j)$ and sign $s_{ij}$ follow from Eq.~\eqref{eq:table}. For quaternions the
+kernel takes the familiar Hamilton form (Fig.~\ref{fig:hamilton}),
+\begin{equation}
+  \mathbf{K} = \begin{bmatrix}
+   \mathbf{W}_0 & \mathbf{W}_1 & \mathbf{W}_2 & \mathbf{W}_3\\
+  -\mathbf{W}_1 & \mathbf{W}_0 & \mathbf{W}_3 & -\mathbf{W}_2\\
+  -\mathbf{W}_2 & -\mathbf{W}_3 & \mathbf{W}_0 & \mathbf{W}_1\\
+  -\mathbf{W}_3 & \mathbf{W}_2 & -\mathbf{W}_1 & \mathbf{W}_0
+  \end{bmatrix}.
+  \label{eq:hamilton}
+\end{equation}
+Every output component is thus a signed combination of \emph{every} input component through one
+shared set of $n$ blocks, so the layer has
+\begin{equation}
+  |\theta_{\mathrm{hyper}}| = \tfrac{1}{n}\,d_{\mathrm{in}}d_{\mathrm{out}} + d_{\mathrm{out}}
+  \;\;\text{vs.}\;\;
+  |\theta_{\mathrm{real}}| = d_{\mathrm{in}}d_{\mathrm{out}} + d_{\mathrm{out}}
+  \label{eq:params}
+\end{equation}
+parameters. A hypercomplex convolution applies the same block structure to the kernel tensor, with
+$\mathbf{W}_k\in\mathbb{R}^{(C_{\mathrm{out}}/n)\times(C_{\mathrm{in}}/n)\times k_1\times\dots}$.
+Weights are initialised in polar form: a modulus drawn from a $\chi$ distribution with $n$ degrees of
+freedom (scaled by the Glorot variance), a uniform phase, and a unit-norm imaginary direction
+\cite{bojesomo2024hypercomplex}. We write $\mathcal{H}_n(\cdot)$ for a hypercomplex linear or
+convolutional layer. With $n=1$ it reduces to the real layer, which gives a matched real-valued
+ablation with an identical code path.
+
+\paragraph{Parameterised hypercomplex (PHM) layers.} Eq.~\eqref{eq:hlinear} fixes the multiplication
+rule. A PHM layer~\cite{zhang2021phm} instead \emph{learns} it, writing the weight as a sum of $n$
+Kronecker products,
+\begin{equation}
+\begin{gathered}
+  \mathbf{K}_{\mathrm{PHM}} = \sum_{i=1}^{n} \mathbf{A}_i\otimes\mathbf{S}_i,\\
+  \mathbf{A}_i\in\mathbb{R}^{n\times n},\quad \mathbf{S}_i\in\mathbb{R}^{\frac{d_{\mathrm{out}}}{n}\times\frac{d_{\mathrm{in}}}{n}},
+\end{gathered}
+  \label{eq:phm}
+\end{equation}
+so that block $(r,c)$ of $\mathbf{K}_{\mathrm{PHM}}$ is $\sum_i (\mathbf{A}_i)_{rc}\,\mathbf{S}_i$. We
+initialise $(\mathbf{A}_i)_{rc}=s_{rc}\,[\,c(r,c)=i\,]$, i.e.\ at the quaternion rule of
+Eq.~\eqref{eq:hamilton}, with a small perturbation; at initialisation a PHM layer is therefore the
+hypercomplex layer of Eq.~\eqref{eq:hlinear}, and training can move the algebra away from it if the
+data favour a different coupling of the components. The cost is
+$|\theta_{\mathrm{PHM}}| = \tfrac{1}{n}d_{\mathrm{in}}d_{\mathrm{out}} + n^{3} + d_{\mathrm{out}}$, i.e.\
+$n^{3}=64$ extra parameters per layer for $n=4$. We write $\mathcal{P}_n(\cdot)$ for a PHM layer.
+
+\paragraph{Deployment.} Building $\mathbf{K}$ in Eq.~\eqref{eq:hlinear} at every forward pass
+is only needed while training. After training, every $\mathcal{H}_n$ and $\mathcal{P}_n$ is \emph{reparameterised} into a
+dense layer with weight $\mathbf{K}(\mathbf{W})$ (or $\mathbf{K}_{\mathrm{PHM}}$). The outputs are identical, and the run-time
+overhead of kernel assembly disappears. The hypercomplex structure therefore reduces the number of
+stored and optimised parameters (and the model's memory and transmission size) by up to $n\times$,
+but \emph{not} the multiply--accumulate count, because $\mathbf{K}$ is dense.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/hamilton.pdf}
+  \caption{Hamilton-product weight sharing. (a) A real kernel has $n^{2}$ independent blocks.
+  (b) A quaternion kernel ($n=4$) re-uses four blocks with fixed signs (Eq.~\eqref{eq:hamilton}),
+  which cuts the parameter count by $4\times$.}
+  \label{fig:hamilton}
+\end{figure}
+

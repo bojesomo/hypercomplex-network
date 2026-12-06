@@ -1,0 +1,25 @@
+% ============================================================================
+%  Results: HiAV-FFIA hierarchy ablation and session context
+%  Numbers: tables/hiav_ablation.tex and tables/macros.tex (scripts/make_paper_assets.py).
+% ============================================================================
+\subsection{HiAV-FFIA: which levels of the hierarchy matter}
+\label{sec:res_hiav}
+Table~\ref{tab:hiav} removes one step of HiAV-FFIA at a time on the session-disjoint split. The full model
+reaches \resHiAVAcc\,\%, against \resHiAVNoHierAcc\,\% for the AV-MixNet encoder alone, which isolates
+the contribution of the hierarchy at an added cost of 0.27\,M parameters and under 0.1\,GMACs.
+\todo{Interpret each row: event tokens (step 1), relevance (step 2), alignment (step 3) and consistency
+(step 4). Which step contributes most? Are the gains concentrated on the adjacent classes
+\textsc{Weak} and \textsc{Medium}?}
+The last block adds session context (step 5). $K=0$ is the same second-stage head without context.
+\todo{State whether context from other clips of the same session helps, and how the gain depends on $K$.}
+\todo{Add a qualitative figure: the relevance $r_t$ and the selected events over a few test clips of each
+class (\texttt{model.set\_record(True)} stores the selected positions).}
+
+\begin{table}[t]
+  \centering
+  \caption{HiAV-FFIA ablation, session-disjoint split. Top: steps 1--4 removed one at a time. Middle: the
+  encoder alone. Bottom: session context with $K$ other clips of the same session (step 5).}
+  \label{tab:hiav}
+  \footnotesize
+  \resizebox{\columnwidth}{!}{\input{tables/hiav_ablation.tex}}
+\end{table}

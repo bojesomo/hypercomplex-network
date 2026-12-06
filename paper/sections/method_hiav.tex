@@ -1,0 +1,190 @@
+% ============================================================================
+%  HiAV-FFIA: hierarchical audio-visual FFIA (events -> moments -> segments -> clip -> session).
+%  Needs sections/prelim and sections/method_connector (the AV-MixNet encoder).
+%  Figures: hiav_overview.pdf, hiav_hierarchy.pdf (scripts/make_arch_figures.py).
+% ============================================================================
+\section{HiAV-FFIA: Hierarchical Audio-Visual Feeding Assessment}
+\label{sec:hiav}
+
+Feeding is not uniform within a clip. A two-second clip of \textsc{Medium} intensity can contain a burst
+of strikes at the surface followed by near-silence, and the evidence that separates \textsc{Weak} from
+\textsc{Medium} often lies in a few short events: a splash, a cluster of chewing sounds, a sudden
+aggregation. Clip-level pooling averages these events with the background. HiAV-FFIA instead makes
+the temporal scale explicit and reasons over a hierarchy of \emph{events} $\rightarrow$
+\emph{moments} $\rightarrow$ \emph{segments} $\rightarrow$ \emph{clip} (Figs.~\ref{fig:hiav}
+and~\ref{fig:hiavhier}), and optionally over the \emph{session} the clip comes from. The design
+follows the scale hierarchies used for gigapixel pathology slides (cell $\rightarrow$ patch
+$\rightarrow$ region $\rightarrow$ slide~\cite{alawode2026mllmhwsi}), adapted to time and to two
+modalities, without a language model. Only clip labels are available, so the lower levels are trained
+by weak supervision, as in multiple-instance learning~\cite{ilse2018attention}. HiAV-FFIA is built on
+the AV-MixNet encoder (Sec.~\ref{sec:mixnet}), whose connectors already exchange information between
+the two streams.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/hiav_overview.pdf}
+  \caption{HiAV-FFIA. The AV-MixNet encoder (left) runs EfficientAT and X3D-M stage by stage with
+  connectors after stages 1--3. \textcircled{\small 1}~Event encoders select the most salient
+  positions of the stage-1 maps (onset frequency bins for audio, motion hotspots for video) and fuse
+  them into one token per time step. Events and last-stage context form $M=8$ audio and video
+  \emph{moments}, which are fused as quaternion components. \textcircled{\small 2}~A relevance score
+  weights the pooling of moments into four \emph{segments}, and attention pooling forms the \emph{clip}
+  token. The classifier combines the clip token with AV-MixNet's own clip features.}
+  \label{fig:hiav}
+\end{figure*}
+
+\subsection{Step 1: event tokens}
+\label{sec:events}
+Events are taken from an early, high-resolution stage $e$ of each encoder ($e=1$, after the first
+connector), where a feature map still resolves individual onsets and small regions. Let
+$\mathbf{h}_{t,p}\in\mathbb{R}^{C}$ be the feature at time step $t$ and position $p$ (a frequency bin
+for audio, a pixel for video). The saliency of a position combines a physical prior with a learned
+score,
+\begin{equation}
+  \pi_{t,p} = \tfrac{1}{C}\big\|\,\phi(\mathbf{h}_{t,p}-\mathbf{h}_{t-1,p})\big\|_1 + \mathbf{w}_{\pi}^{\top}\mathbf{h}_{t,p},
+  \label{eq:saliency}
+\end{equation}
+where $\phi=|\cdot|$ for video (motion) and $\phi=\operatorname{ReLU}$ for audio (onsets), and
+$\mathbf{w}_\pi$ is zero-initialised, so selection starts from pure motion and onset strength. The
+top-$k$ positions $p_{t,1},\dots,p_{t,k}$ ($k=8$ for video, $k=4$ for audio) become event tokens,
+\begin{equation}
+\begin{aligned}
+  \mathbf{e}_{t,j} &= \omega_{t,j}\Big(\operatorname{LN}\big(\mathcal{H}_n(\mathbf{h}_{t,p_{t,j}})\big) + \mathbf{W}_{\mathrm{pos}}\,\psi(p_{t,j})\Big),\\
+  \omega_{t,j} &= k\,\operatorname{softmax}_j\big(\pi_{t,p_{t,j}}\big),
+\end{aligned}
+  \label{eq:events}
+\end{equation}
+where $\psi$ is a sinusoidal encoding of the normalised position ($(y,x)$ for video, the band for
+audio). The hard top-$k$ selection has no gradient, so the softmax weights $\omega$ carry the gradient
+to the learned saliency. An \emph{event--event attention fusion} (EEAF) block, a hypercomplex transformer
+layer over a learned class token $\mathbf{c}$ and the $k$ events, condenses each time step into one token,
+$\boldsymbol{\varepsilon}_t=\operatorname{LN}\big(\operatorname{Block}_n([\mathbf{c};\mathbf{e}_{t,1};\dots;\mathbf{e}_{t,k}])_0\big)$.
+
+\subsection{Step 2: moments, fusion and relevance}
+\label{sec:moments}
+The clip is divided into $M=8$ moments of 0.25\,s. For each modality, the moment token adds the events
+to the semantic context of the last encoder stage, both average-pooled to $M$ steps:
+\begin{equation}
+\begin{aligned}
+  \mathbf{a}^{m}_t &= \operatorname{Pool}_M\big(\mathcal{H}_n(\mathbf{a}^{\mathrm{last}})\big)_t + \operatorname{Pool}_M\big(\boldsymbol{\varepsilon}^{a}\big)_t,\\
+  \mathbf{v}^{m}_t &= \operatorname{Pool}_M\big(\mathcal{H}_n(\mathbf{v}^{\mathrm{last}})\big)_t + \operatorname{Pool}_M\big(\boldsymbol{\varepsilon}^{v}\big)_t .
+\end{aligned}
+  \label{eq:moments}
+\end{equation}
+The two moment tokens (normalised, $\hat{\cdot}=\operatorname{LN}(\cdot)$) are fused as the components of
+one quaternion and mixed by one Hamilton product,
+\begin{equation}
+\begin{gathered}
+  \mathbf{q}^{m}_t = \big[\hat{\mathbf{a}}^{m}_t;\,\hat{\mathbf{v}}^{m}_t;\,\hat{\mathbf{a}}^{m}_t\odot\hat{\mathbf{v}}^{m}_t;\,\hat{\mathbf{a}}^{m}_t-\hat{\mathbf{v}}^{m}_t\big],\\
+  \mathbf{m}_t = \operatorname{LN}\big(\mathcal{H}_4(\mathbf{q}^{m}_t)\big),
+\end{gathered}
+  \label{eq:momentfuse}
+\end{equation}
+which encodes agreement (feeding sound and visible agitation at the same instant) and disagreement
+(sound without motion, e.g.\ a pump transient) at the cost of one $D\times D$ block set. A
+\emph{relevance} score $\rho_t=\mathbf{w}_{r}^{\top}\mathbf{m}_t$, $r_t=\sigma(\rho_t)\in(0,1)$, rates how
+informative each moment is. It weights the pooling below and gives an interpretable timeline of where
+the model found feeding evidence.
+
+\subsection{Steps 3 and 4: segments and clip}
+\label{sec:segclip}
+Consecutive moments are pooled into $G=M/L$ segments of $L=2$ moments (0.5\,s), with weights that
+combine relevance and a learned query $\mathbf{q}_s$, and the clip token is an attention pooling of
+the segments, biased towards segments with relevant moments:
+\begin{equation}
+\begin{aligned}
+  \mathbf{s}_g &= \textstyle\sum_{l=1}^{L} w_{g,l}\,\mathbf{m}_{g,l},\\
+  w_{g,l} &= \operatorname{softmax}_l\big(\rho_{g,l} + \mathbf{m}_{g,l}^{\top}\mathbf{q}_s/\sqrt{D}\big),\\
+  \mathbf{f}_c &= \textstyle\sum_{g=1}^{G} c_g\,\mathbf{s}_g,\\
+  c_g &= \operatorname{softmax}_g\big(\mathbf{s}_g^{\top}\mathbf{q}_c/\sqrt{D} + \log\bar{r}_g\big),
+\end{aligned}
+  \label{eq:segclip}
+\end{equation}
+where $\bar{r}_g$ is the mean relevance of the moments of segment $g$. The classifier combines the
+hierarchical clip token with the AV-MixNet clip features of Sec.~\ref{sec:conn_head},
+$\boldsymbol{\ell}=\mathbf{W}_o\operatorname{GELU}\big(\mathcal{H}_n[\mathbf{f}_c;\bar{\mathbf{z}};\mu_a\bar{\mathbf{a}};\mu_v\bar{\mathbf{v}}]\big)$,
+and each level has its own linear head: $\boldsymbol{\ell}^{m}_t$, $\boldsymbol{\ell}^{s}_g$ and
+$\boldsymbol{\ell}^{c}$ for moments, segments and the clip token.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/hiav_hierarchy.pdf}
+  \caption{The temporal hierarchy of HiAV-FFIA over one 2\,s clip and its training signals (bars: moment
+  relevance $r_t$; line widths: pooling weights $w$ and $c$ of Eq.~\eqref{eq:segclip}).
+  \textcircled{\small 3}~Audio and video are aligned by InfoNCE at the moment, segment and clip levels.
+  \textcircled{\small 4}~Top-down consistency makes the segment predictions agree with the clip and the
+  moment predictions with their segment. \textcircled{\small 5}~Optional second stage: a clip attends to
+  other clips of the same session through a zero-initialised gated cross-attention.}
+  \label{fig:hiavhier}
+\end{figure*}
+
+\subsection{Training objective}
+\label{sec:hiavloss}
+In addition to the supervised loss $\mathcal{L}_{\mathrm{sup}}$ (cross-entropy on $\boldsymbol{\ell}$ and the
+auxiliary heads), three hierarchical terms are used.
+\emph{Weak level supervision}: the clip label supervises the clip head and the mean logits of the lower
+levels, in the spirit of multiple-instance learning,
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\mathrm{lev}} = \tfrac13\Big[&\operatorname{CE}(\boldsymbol{\ell}^{c},y) + \operatorname{CE}\big(\tfrac1G\textstyle\sum_g\boldsymbol{\ell}^{s}_g,y\big)\\
+  &+ \operatorname{CE}\big(\tfrac1M\textstyle\sum_t\boldsymbol{\ell}^{m}_t,y\big)\Big].
+\end{aligned}
+  \label{eq:lev}
+\end{equation}
+\emph{Cross-scale consistency} (top-down; $\operatorname{sg}$ stops the gradient into the coarser level):
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\mathrm{cons}} &= \mathrm{KL}\big(\operatorname{sg}(\mathbf{p}^{c})\,\big\|\,\bar{\mathbf{p}}^{s}\big)
+   + \tfrac1G\textstyle\sum_g\mathrm{KL}\big(\operatorname{sg}(\mathbf{p}^{s}_g)\,\big\|\,\bar{\mathbf{p}}^{m}_g\big),\\
+  \bar{\mathbf{p}}^{s} &= \operatorname{softmax}\big(\tfrac1G\textstyle\sum_g\boldsymbol{\ell}^{s}_g\big),\\
+  \bar{\mathbf{p}}^{m}_g &= \operatorname{softmax}\big(\tfrac1L\textstyle\sum_{t\in g}\boldsymbol{\ell}^{m}_t\big),
+\end{aligned}
+  \label{eq:cons}
+\end{equation}
+with $\mathbf{p}=\operatorname{softmax}(\boldsymbol{\ell})$.
+\emph{Audio--video alignment}: a symmetric InfoNCE~\cite{oord2018cpc} with temperature $\tau=0.1$
+pulls together the audio and video tokens of the same clip and time and pushes apart those of other
+times and clips, at three levels,
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\mathrm{align}} = \tfrac13\Big[&\operatorname{NCE}_{\tau}(\mathbf{a}^{m},\mathbf{v}^{m}) + \operatorname{NCE}_{\tau}(\mathbf{a}^{s},\mathbf{v}^{s})\\
+  &+ \operatorname{NCE}_{\tau}(\mathbf{a}^{c},\mathbf{v}^{c})\Big],
+\end{aligned}
+  \label{eq:align}
+\end{equation}
+where $\mathbf{a}^{s}_g,\mathbf{v}^{s}_g$ average the moment tokens of a segment and $\mathbf{a}^{c},\mathbf{v}^{c}$
+those of the clip. Samples whose audio or video was dropped by modality dropout are excluded. The
+objective is
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\mathrm{HiAV}} = {}&\mathcal{L}_{\mathrm{sup}} + \lambda_{\mathrm{lev}}\mathcal{L}_{\mathrm{lev}}\\
+  &+ \lambda_{\mathrm{cons}}\mathcal{L}_{\mathrm{cons}} + \lambda_{\mathrm{align}}\mathcal{L}_{\mathrm{align}},
+\end{aligned}
+  \label{eq:hiavtotal}
+\end{equation}
+with $\lambda_{\mathrm{lev}}=0.3$, $\lambda_{\mathrm{cons}}=0.5$ and $\lambda_{\mathrm{align}}=0.1$.
+HiAV-FFIA has 6.12\,M parameters (1.14\,M in the connectors, hierarchy and heads) and costs
+5.0\,GMACs per clip; the hierarchy adds 0.27\,M parameters and under 0.1\,GMACs to AV-MixNet.
+
+\subsection{Step 5: session context}
+\label{sec:session}
+Clips are cut from longer recordings, and the conditions of a recording (lighting, noise floor, tank
+state, the group's recent behaviour) are shared by all of its clips. In a second stage, on embeddings
+$\mathbf{e}_i=[\mathbf{f}_c;\bar{\mathbf{a}};\bar{\mathbf{v}}]$ cached from the trained model, a clip
+attends to $K$ \emph{other} clips of the same session:
+\begin{equation}
+\begin{aligned}
+  \mathbf{u}_i &= \mathbf{E}(\mathbf{e}_i) + \tanh(\kappa)\,\operatorname{Attn}_n\big(\operatorname{LN}\mathbf{E}(\mathbf{e}_i),\,\operatorname{LN}\mathbf{E}(\mathcal{C}_i)\big),\\
+  \mathcal{C}_i &= \{\mathbf{e}_j\}_{j\in\mathcal{N}_K(i)},\qquad
+  \boldsymbol{\ell}^{\mathrm{ses}}_i = \mathbf{W}\big(\mathbf{u}_i+\operatorname{MLP}_n(\operatorname{LN}\mathbf{u}_i)\big),
+\end{aligned}
+  \label{eq:session}
+\end{equation}
+where $\mathbf{E}=\operatorname{LN}\circ\mathcal{H}_n\circ\operatorname{LN}$ and the gate $\kappa$ is
+initialised to zero, so the head starts as the context-free classifier ($K=0$), which is also the matched
+baseline. Three rules prevent leakage. (i)~$\mathcal{N}_K(i)$ contains only clips from the same split and
+session, never clip $i$ itself, and only their inputs, never their labels. (ii)~Sessions are defined by
+the recording folders above the class folder, because a class folder holds clips of one label. (iii)~File
+order within a session is not reliable, so the context is an unordered set. The context is
+transductive (other unlabelled clips of the test session are used at test time), so step 5 is evaluated
+only on the session-disjoint split, where none of a test clip's neighbours were seen in training.

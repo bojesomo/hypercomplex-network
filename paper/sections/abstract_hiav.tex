@@ -1,0 +1,20 @@
+% ============================================================================
+%  Abstract of the HiAV-led paper (main_hiav.tex). \res* numbers: tables/macros.tex.
+% ============================================================================
+Fish feeding intensity assessment (FFIA) lets feeding machines respond to the appetite of the fish.
+Audio and video are complementary for this task, but feeding is bursty: the evidence that separates
+adjacent intensities lies in short strikes, splashes and bursts of chewing sounds, which existing
+audio-visual models average away by classifying the clip as a whole. We propose HiAV-FFIA, a hierarchical
+audio-visual model that reasons from events to the clip. Pretrained lightweight audio and video encoders
+are coupled stage by stage by a hypercomplex connector, which mixes time-aligned tokens with an efficient
+transformer and modulates each stream with hypercomplex-component FiLM. Salient audio onsets and visual
+motion hotspots become event tokens; these are fused into audio-visual moments as the components of a
+quaternion, weighted by a learned relevance, and pooled into segments and the clip. Only clip labels are
+used: the levels are trained by weak supervision, top-down cross-scale consistency and audio-visual
+contrastive alignment. An optional second stage lets a clip attend to other clips of its recording
+session. We also show that all published AV-FFIA results use clip-level random splits, which place
+near-duplicate neighbouring clips in training and test, and introduce a session-disjoint split.
+HiAV-FFIA reaches \resHiAVOffAcc\% accuracy on the official split and \resHiAVAcc\% on the
+session-disjoint split, with 6.1\,M parameters and 5.0\,GMACs per clip. \todo{One sentence comparing with
+the re-implemented HMKD under both protocols (\resHMKDStrat\% stratified, \resHMKDGrouped\%
+session-disjoint).} Code, splits and models will be released.

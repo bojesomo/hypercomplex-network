@@ -33,11 +33,30 @@ which lowers cost and forces the model to condense information. Audio can also b
 processing cheaper by previewing which frames matter~\cite{gao2020listen}. Self-supervised
 audio-visual pretraining, such as contrastive masked autoencoders~\cite{gong2023cavmae}, learns joint
 representations from large unlabelled corpora. Modality dropout~\cite{neverova2016moddrop} makes a fused model
-robust to missing inputs and is used by U-FFIA to train a single model for audio, video or both. HCF
-keeps the shared bottleneck tokens of~\cite{nagrani2021mbt}, but differs in two ways: the bottleneck
+robust to missing inputs and is used by U-FFIA to train a single model for audio, video or both. \ifhiavmain
+Our connector places fusion between the stages of two pretrained encoders, in the spirit of efficient
+vision--language connectors, but keeps the time axis explicit, and modulates each stream with
+hypercomplex-component FiLM~\cite{perez2018film}, whose scale and shift are a Hamilton-product mixture
+of both modalities and their interaction.
+\else
+HCF keeps the shared bottleneck tokens of~\cite{nagrani2021mbt}, but differs in two ways: the bottleneck
 reads both modalities \emph{in parallel}, and their views and interactions are combined by an
 algebraic product rather than by sequential attention or concatenation. We further attach HCF at any
-subset of depths, with feedback into both streams.
+subset of depths, with feedback into both streams. The connector of our pretrained-encoder models
+(Sec.~\ref{sec:connector}) carries the same idea into FiLM-style modulation~\cite{perez2018film}.
+\fi
+
+\paragraph{Temporal hierarchies and weak supervision.}
+Feeding evidence is sparse in time: a clip may contain a few strikes or splashes within mostly
+background activity. Multiple-instance learning treats a labelled bag as a set of unlabelled instances
+and learns which instances matter, e.g.\ by attention pooling~\cite{ilse2018attention}. In
+computational pathology, gigapixel slides are analysed through a hierarchy of scales (cell, patch,
+region, slide) with cross-scale aggregation~\cite{alawode2026mllmhwsi}. Contrastive objectives such as
+InfoNCE~\cite{oord2018cpc} align two views of the same instance, and audio-visual correspondence is a
+classic source of such pairs~\cite{gong2023cavmae}. HiAV-FFIA brings these ideas to FFIA: a temporal
+hierarchy of events, moments, segments and clip, weakly supervised by clip labels, with audio-visual
+alignment and cross-scale consistency at every level. To our knowledge, previous FFIA models classify the
+clip as a whole.
 
 \paragraph{Hypercomplex neural networks.}
 Complex-valued~\cite{trabelsi2018complex} and quaternion networks~\cite{gaudet2018quaternion,zhu2018qcnn,parcollet2018qcnn,parcollet2019qrnn}
@@ -65,3 +84,5 @@ representations, or the relations between samples~\cite{park2019rkd} to a smalle
 In FFIA, U-FFIA distils single-modality teachers into its unified model~\cite{cui2024uffia}, and
 HMKD~\cite{hmkd2026} distils from an EfficientAT and MoViNet teacher pair. We combine the logit,
 embedding and relation levels in one objective, and ablate the choice of teacher systematically.
+Lightweight image encoders such as MobileNetV4~\cite{qin2024mobilenetv4} make it possible to encode video
+slice by slice at a fraction of the cost of 3-D networks, which our AV-Lite model exploits.
